@@ -55,6 +55,8 @@ header h1{margin:0;font-size:26px;line-height:1.1;letter-spacing:-.02em}
 .btn.ghost{background:none;color:var(--muted);font-weight:500;padding:10px}
 .btn.danger{background:none;color:var(--red);font-weight:600}
 .btn:disabled{opacity:.4}
+.btn.scan{background:#fff;color:var(--ink);box-shadow:inset 0 0 0 2px var(--orange);margin:-4px 0 18px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.btn.scan small{font-weight:500;color:var(--muted);font-size:13.5px}
 .foot{color:var(--muted);font-size:13px;text-align:center;margin-top:16px}
 
 /* scheda */
@@ -86,6 +88,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
   </header>
 
   <div class="hero" id="hero"></div>
+  <button class="btn scan" id="scanBtn">📷 Carica un documento<small>polizza, libretto, patente o ricevuta del bollo: le date le trovo io</small></button>
   <div class="list" id="list"></div>
 
   <div class="actions">
@@ -417,5 +420,6 @@ render();
 document.addEventListener("visibilitychange", () => { if(!document.hidden) render(); });
 if("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
 </script>
+<script src="scan.js"></script>
 </body>
 </html>
