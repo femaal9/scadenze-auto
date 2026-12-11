@@ -382,6 +382,7 @@ function scanResult(text, type, file){
       if(!on || !v) return;
       const it = S.items.find(i => i.id === p.id);
       if(it){
+        it.prev = snapshot(it, "Letto dal documento");
         it.due = v; it.on = true;
         if(p.paid) it.last = p.paid;
         if(p.note && !it.note.includes(p.note)) it.note = (it.note ? it.note + "\n" : "") + p.note;
@@ -392,7 +393,9 @@ function scanResult(text, type, file){
     save(); render();
     if(!saved.length){ closeSheet(); return; }
     openSheet(`<h2>Fatto 👍</h2><div class="tip">Ho aggiornato:<br>${saved.map(i => `<b>${esc(meta(i).name)}</b>${i.last === props.find(p => p.id === i.id)?.paid && i.last ? ` — ${esc(meta(i).done.toLowerCase())} ${esc(ilData(i.last))}` : ""}, prossima scadenza ${esc(itDate(i.due))}`).join("<br>")}.<br><br>Mettile nel Calendario così ti arrivano gli avvisi.</div>
-      <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn sec" id="dMore">Leggi un altro documento</button><button class="btn ghost" id="dNo">Dopo</button></div>`);
+      <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn sec" id="dMore">Leggi un altro documento</button><button class="btn ghost" id="dNo">Dopo</button>
+      <button class="btn sec" id="dUndo">↩︎ Annulla, ${saved.length === 1 ? "rimetti com'era" : "rimetti tutto com'era"}</button></div>`);
+    $("dUndo").onclick = () => { closeSheet(); saved.forEach(undo); };
     $("dCal").onclick = () => addToCalendar(saved);
     $("dMore").onclick = scanStart;
     $("dNo").onclick = closeSheet;

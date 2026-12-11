@@ -31,6 +31,46 @@ const PRESETS = [
    done:"Rinnovata"},
 ];
 
+/* ---------- dove trovare le date ---------- */
+const PORTALE = "https://www.ilportaledellautomobilista.it";
+const IPATENTE = "https://apps.apple.com/it/app/ipatente/id417705371";
+const APPIO = "https://io.italia.it";
+const WHERE = {
+  assicurazione: [
+    {t:"Sul certificato o sul contratto della polizza, oppure nell'app o nell'area clienti della tua compagnia."},
+    {t:"Gratis, con la sola targa: Portale dell'Automobilista → Servizi online → \"Verifica copertura RCA\". Ti dice la compagnia e fino a quando sei coperto.", url:PORTALE, l:"Portale dell'Automobilista"},
+    {t:"Nell'app iPatente del Ministero, tra i tuoi veicoli (serve registrarsi).", url:IPATENTE, l:"iPatente su App Store"},
+  ],
+  bollo: [
+    {t:"Sull'ultima ricevuta: c'è il mese di scadenza e quanti mesi copre."},
+    {t:"Sul sito ACI → Bollo auto: con targa e regione vedi importo e scadenza. Con SPID o CIE vedi anche i pagamenti degli ultimi anni.", url:"https://aci.gov.it/servizi/bollo-auto/", l:"Bollo auto su ACI"},
+    {t:"Se abiti in Friuli Venezia Giulia, Marche o Calabria usa il sito della tua regione."},
+  ],
+  revisione: [
+    {t:"Sul certificato dell'ultima revisione (sulle auto più vecchie anche sull'etichetta del libretto)."},
+    {t:"Gratis, con la sola targa: Portale dell'Automobilista → \"Verifica ultima revisione\". Mostra data, esito e prossima scadenza (revisioni dal 2018 in poi).", url:PORTALE, l:"Portale dell'Automobilista"},
+    {t:"Nell'app iPatente o nell'app IO, tra i dati del tuo veicolo.", url:IPATENTE, l:"iPatente su App Store"},
+  ],
+  tagliando: [
+    {t:"Sul libretto di manutenzione (nel cassetto dell'auto) o nell'app della casa automobilistica: ci sono ogni quanto tempo e ogni quanti km."},
+    {t:"Sulla fattura dell'ultimo tagliando, oppure chiedi in officina: hanno lo storico della tua auto."},
+    {t:"Alcune auto lo mostrano anche sul cruscotto (\"service\" o la chiave inglese)."},
+  ],
+  invernali: [
+    {t:"Le date sono fisse per legge: obbligo dal 15 novembre al 15 aprile."},
+    {t:"Alcune strade (soprattutto in montagna) hanno date diverse: lo dicono i cartelli all'inizio della strada e il sito del Comune, della Provincia o di ANAS."},
+  ],
+  estive: [
+    {t:"Data fissa: entro il 15 maggio togli le invernali, se hanno un codice di velocità più basso di quello scritto sul libretto."},
+    {t:"Il codice di velocità è l'ultima lettera della sigla sulla gomma (es. 205/55 R16 91 H → H)."},
+  ],
+  patente: [
+    {t:"Sul fronte della patente, al punto 4b."},
+    {t:"Nell'app IO (patente digitale) o nell'app iPatente: vedi scadenza e punti, e puoi attivare un avviso.", url:APPIO, l:"App IO"},
+    {t:"Sul Portale dell'Automobilista, entrando con SPID o CIE.", url:PORTALE, l:"Portale dell'Automobilista"},
+  ],
+};
+
 /* ---------- date ---------- */
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const pad = n => String(n).padStart(2,"0");
@@ -73,6 +113,9 @@ function fix(s){
     seen.add(id);
     const it = {id, on: i.on !== false, due: DATE_RE.test(i.due) ? i.due : "", note: String(i.note ?? "").slice(0, 400),
       last: DATE_RE.test(i.last) ? i.last : "", cal: DATE_RE.test(i.cal) ? i.cal : ""};
+    const p = i.prev;
+    if(p && typeof p === "object" && (DATE_RE.test(p.due) || p.due === "")) it.prev = {due:p.due, last: DATE_RE.test(p.last) ? p.last : "",
+      cal: DATE_RE.test(p.cal) ? p.cal : "", on: p.on !== false, at: DATE_RE.test(p.at) ? p.at : "", what: String(p.what ?? "").slice(0, 20)};
     if(!PRESETS.some(p => p.id === id)){
       it.name = String(i.name ?? "").slice(0, 40);
       it.repeat = ["1y","2y","none"].includes(i.repeat) ? i.repeat : "1y";
@@ -223,6 +266,18 @@ function once(btn, fn){
   };
 }
 
+/* ---------- annulla ---------- */
+// prima di segnare "fatto/pagato/rinnovato" si tiene com'era, così si può tornare indietro anche giorni dopo
+const snapshot = (i, what) => ({due:i.due, last:i.last, cal:i.cal, on:i.on, at:iso(today()), what: what || meta(i).done});
+function undo(i){
+  const p = i.prev;
+  if(!p) return;
+  i.due = p.due; i.last = p.last; i.cal = p.cal; i.on = p.on;
+  delete i.prev;
+  save(); render();
+  toast(`Annullato ↩︎ ${meta(i).name}: torna ${i.due ? "la scadenza " + ilData(i.due) : "com'era"}.`);
+}
+
 /* ---------- scheda di una scadenza ---------- */
 function nextDue(i, doneOn){
   const m = meta(i);
@@ -243,6 +298,7 @@ function edit(id){
   openSheet(`
     <h2><span class="ic" style="background:${esc(m.color)};width:40px;height:40px;font-size:21px" aria-hidden="true">${esc(m.icon)}</span>${esc(m.name)}</h2>
     <div class="tip">${esc(m.tip)}</div>
+    ${WHERE[id] ? `<details class="where"${i.due ? "" : " open"}><summary>🔎 Dove la trovo</summary><ul>${WHERE[id].map(w => `<li>${esc(w.t)}${w.url ? `<br><a href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">${esc(w.l)} ↗</a>` : ""}</li>`).join("")}</ul></details>` : ""}
     ${custom ? `<label for="fName">Nome</label><input id="fName" value="${esc(i.name)}" maxlength="40" placeholder="es. Telepass, permesso ZTL…">
       <label for="fRep">Si ripete</label><select id="fRep">
         ${["1y","2y","none"].map(r => `<option value="${r}"${i.repeat === r ? " selected" : ""}>${repeatLabel(r)}</option>`).join("")}</select>` : ""}
@@ -252,6 +308,7 @@ function edit(id){
     <label for="fNote">Note (compagnia, importo, km, officina…)</label>
     <textarea id="fNote" maxlength="400">${esc(i.note)}</textarea>
     ${i.last ? `<p class="foot" style="text-align:left">Ultima volta segnata: ${esc(itDate(i.last))}</p>` : ""}
+    ${i.prev ? `<button class="btn sec undo" id="bUndo">↩︎ Annulla "${esc(i.prev.what)}"<small>segnato ${esc(ilData(i.prev.at || iso(today())))} · torna ${i.prev.due ? "la scadenza " + esc(ilData(i.prev.due)) : "com'era prima"}</small></button>` : ""}
     <label class="toggle">Avvisami per questa scadenza<input type="checkbox" id="fOn"${i.on ? " checked" : ""}></label>
     <div class="actions">
       <button class="btn" id="bSave">Salva</button>
@@ -273,16 +330,19 @@ function edit(id){
     $("bDel2").onclick = () => { S.items = S.items.filter(x => x.id !== id); draftId = null; save(); render(); closeSheet(); toast("Scadenza eliminata"); };
   };
   if($("bCal")) $("bCal").onclick = () => { read(); draftId = null; save(); render(); addToCalendar([i]); };
+  if($("bUndo")) $("bUndo").onclick = () => { closeSheet(); undo(i); };
   if($("bDone")) once($("bDone"), () => {
+    const snap = snapshot(i); // com'era prima del tocco
     read(); draftId = null;
-    if(m.repeat === "ask"){ askNewDate(i); return; }
+    if(m.repeat === "ask"){ askNewDate(i, snap); return; }
+    i.prev = snap;
     i.last = iso(today());
     const n = nextDue(i, i.last);
     if(n){ i.due = n; save(); render(); doneSheet(i); }
-    else { i.due = ""; if(custom) i.on = false; save(); render(); closeSheet(); toast("Segnato come fatto 👍"); }
+    else { i.due = ""; if(custom) i.on = false; save(); render(); closeSheet(); toast("Segnato come fatto 👍", "Annulla", () => undo(i)); }
   });
 }
-function askNewDate(i){
+function askNewDate(i, snap){
   const m = meta(i);
   openSheet(`<h2><span aria-hidden="true">${esc(m.icon)}</span> ${esc(m.name)} rinnovata 🎉</h2>
     <div class="tip">Scrivi la nuova data di scadenza che trovi sul documento nuovo.</div>
@@ -290,16 +350,18 @@ function askNewDate(i){
     <div class="actions"><button class="btn" id="nOk">Salva</button></div>`);
   once($("nOk"), () => {
     const v = $("nDue").value; if(!v){ $("nDue").focus(); return; }
-    i.last = iso(today()); i.due = v; save(); render(); doneSheet(i);
+    i.prev = snap || snapshot(i); i.last = iso(today()); i.due = v; save(); render(); doneSheet(i);
   });
 }
 function doneSheet(i){
   const m = meta(i);
   openSheet(`<h2>Fatto 👍</h2>
     <div class="tip">${esc(m.name)}: la prossima scadenza è ${esc(ilData(i.due))}.<br><br>Mettila subito nel Calendario, così ti arriva l'avviso. Se avevi già l'evento vecchio, viene aggiornato.</div>
-    <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn ghost" id="dNo">Dopo</button></div>`);
+    <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn ghost" id="dNo">Dopo</button>
+      <button class="btn sec" id="dUndo">↩︎ Annulla, l'ho toccato per sbaglio</button></div>`);
   $("dCal").onclick = () => addToCalendar([i]);
   $("dNo").onclick = closeSheet;
+  $("dUndo").onclick = () => { closeSheet(); undo(i); };
 }
 
 function editCar(){
