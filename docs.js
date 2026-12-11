@@ -138,6 +138,48 @@ function docAddSheet(file){
   });
 }
 $("docAddBtn").onclick = () => docAddSheet(null);
+$("docManBtn").onclick = () => docManage();
+
+/* ---------- eliminare ---------- */
+async function docRemove(d){
+  try{ await docDel(d.id); }catch(e){ toast("Non riesco a eliminarlo. Riprova."); return false; }
+  await docsRender();
+  return true;
+}
+// conferma con una scheda: si elimina solo toccando il pulsante rosso
+function docAskDelete(d, after){
+  openSheet(`<h2>Eliminare il documento?</h2>
+    <div class="tip"><b>${esc((DOC_KINDS[d.kind] || DOC_KINDS.altro).icon)} ${esc(d.name)}</b><br>Viene tolto da questo telefono e non si può recuperare (a meno che sia in una copia dei dati).</div>
+    <div class="actions"><button class="btn danger strong" id="xYes">Elimina</button><button class="btn ghost" id="xNo">No, tienilo</button></div>`);
+  $("back").style.zIndex = 40; // sopra il visore
+  $("xNo").onclick = closeSheet;
+  once($("xYes"), async () => {
+    if(!(await docRemove(d))) return;
+    closeSheet(); if(after) after(); toast("Documento eliminato");
+  });
+}
+// elenco di tutti i documenti, con "Elimina" su ognuno
+function docManage(){
+  if(!DOCS.length){ toast("Non hai ancora documenti."); return; }
+  openSheet(`<h2>📁 I tuoi documenti</h2>
+    <div class="tip">Tocca <b>Elimina</b> e poi <b>Sicuro?</b> per toglierne uno. Per aprirlo tocca il nome.</div>
+    <div class="mlist">${DOCS.map(d => `<div class="mrow" data-id="${esc(d.id)}">
+      <button class="mopen"><span aria-hidden="true">${esc((DOC_KINDS[d.kind] || DOC_KINDS.altro).icon)}</span> <span>${esc(d.name)}<small>${d.mime === "application/pdf" ? "PDF" : "Foto"} · ${esc(parse(d.added).toLocaleDateString("it-IT", {day:"numeric", month:"short", year:"numeric"}))}</small></span></button>
+      <button class="mdel" aria-label="Elimina ${esc(d.name)}">Elimina</button></div>`).join("")}</div>`);
+  $("sheet").querySelectorAll(".mrow").forEach(row => {
+    const d = DOCS.find(x => x.id === row.dataset.id);
+    row.querySelector(".mopen").onclick = () => { closeSheet(); docOpen(d.id); };
+    const del = row.querySelector(".mdel");
+    del.onclick = async () => {
+      if(!del.classList.contains("sure")){ del.classList.add("sure"); del.textContent = "Sicuro?"; return; }
+      del.disabled = true;
+      if(await docRemove(d)){
+        row.remove(); toast("Documento eliminato");
+        if(!DOCS.length) closeSheet();
+      }else del.disabled = false;
+    };
+  });
+}
 
 /* ---------- visore ---------- */
 let viewSeq = 0, viewerUrl = null, viewerPdf = null;
@@ -152,6 +194,7 @@ async function docOpen(id){
   v.innerHTML = `<div class="vbar">
       <button class="vbtn" id="vClose" aria-label="Chiudi">✕</button>
       <div class="vt">${esc((DOC_KINDS[d.kind] || DOC_KINDS.altro).icon)} ${esc(d.name)}</div>
+      <button class="vbtn" id="vDel" aria-label="Elimina documento">🗑</button>
       <button class="vbtn" id="vMenu" aria-label="Opzioni documento">•••</button>
     </div>
     <div class="vbody" id="vBody"><div class="vload">Apro il documento…</div></div>`;
@@ -159,6 +202,7 @@ async function docOpen(id){
   document.body.classList.add("lock");
   $("vClose").onclick = docClose;
   $("vMenu").onclick = () => docMenu(d, buf);
+  $("vDel").onclick = () => docAskDelete(d, () => docClose());
   $("vClose").focus({preventScroll:true});
   const body = $("vBody");
   if(d.mime !== "application/pdf"){
