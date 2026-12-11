@@ -286,6 +286,36 @@ function undo(i, quiet){
   toast(`Annullato ↩︎ ${meta(i).name}: ${i.due ? "scadenza " + ilData(i.due) : "com'era prima"}.${more ? " Puoi annullare ancora." : ""}`);
 }
 
+// "Non l'ho fatto": toglie la data segnata e, se serve, riporta indietro anche la scadenza
+function prevDue(i){
+  const m = meta(i);
+  if(!i.due) return "";
+  if(m.repeat === "1y") return addYears(i.due, -1, m.eom);
+  if(m.repeat === "2y") return addYears(i.due, -2, m.eom);
+  if(m.repeat === "season") return addYears(i.due, -1);
+  return "";
+}
+function notDone(i){
+  const m = meta(i), back = m.fromDone ? "" : prevDue(i);
+  const apply = moveBack => {
+    remember(i, snapshot(i, "Non l'ho fatto"));
+    i.last = "";
+    if(moveBack && back) i.due = back;
+    save(); render(); edit(i.id);
+    toast(moveBack && back ? `Fatto: scadenza riportata ${ilData(back)}.` : "Tolto ✓", "Annulla", () => { undo(i, true); edit(i.id); });
+  };
+  openSheet(`<h2>Non l'hai fatto?</h2>
+    <div class="tip">Tolgo la scritta "${esc(m.done.toLowerCase())} ${esc(ilData(i.last))}".${back ? `<br><br>Quando l'hai segnata, la scadenza è andata avanti ed è diventata <b>${esc(ilData(i.due))}</b>. Prima era probabilmente <b>${esc(ilData(back))}</b>.` : `<br><br>Poi controlla che la data di scadenza sia giusta: se serve, correggila a mano.`}</div>
+    <div class="actions">
+      ${back ? `<button class="btn" id="nd1">Riporta la scadenza ${esc(ilData(back))}</button>
+      <button class="btn sec" id="nd2">Togli solo la scritta, la data è giusta</button>` : `<button class="btn" id="nd2">Togli la scritta</button>`}
+      <button class="btn ghost" id="nd0">Lascia com'è</button>
+    </div>`);
+  if($("nd1")) $("nd1").onclick = () => apply(true);
+  $("nd2").onclick = () => apply(false);
+  $("nd0").onclick = () => edit(i.id);
+}
+
 /* ---------- scheda di una scadenza ---------- */
 function nextDue(i, doneOn){
   const m = meta(i);
@@ -315,7 +345,7 @@ function edit(id){
     ${i.due && i.on ? `<button class="btn done" id="bDone">Segna come ${esc(m.done.toLowerCase())}${m.repeat !== "ask" && nd ? `<small>tocca quando l'hai fatto: la scadenza diventa ${esc(ilData(nd))}</small>` : `<small>tocca quando l'hai fatto</small>`}</button>` : ""}
     <label for="fNote">Note (compagnia, importo, km, officina…)</label>
     <textarea id="fNote" maxlength="400">${esc(i.note)}</textarea>
-    ${i.last ? `<p class="foot" style="text-align:left">Ultima volta segnata: ${esc(itDate(i.last))}</p>` : ""}
+    ${i.last ? `<div class="lastrow"><span>${esc(m.done)} ${esc(ilData(i.last))}</span><button id="bNotDone">Non l'ho fatto</button></div>` : ""}
     ${lastStep(i) ? (p => `<button class="btn sec undo" id="bUndo">↩︎ Annulla "${esc(p.what)}"<small>segnato ${esc(ilData(p.at || iso(today())))} · torna ${p.due ? "la scadenza " + esc(ilData(p.due)) : "com'era prima"}${i.hist.length > 1 ? ` · altri ${i.hist.length - 1} passi indietro possibili` : ""}</small></button>`)(lastStep(i)) : ""}
     <label class="toggle">Avvisami per questa scadenza<input type="checkbox" id="fOn"${i.on ? " checked" : ""}></label>
     <div class="actions">
@@ -338,6 +368,7 @@ function edit(id){
     $("bDel2").onclick = () => { S.items = S.items.filter(x => x.id !== id); draftId = null; save(); render(); closeSheet(); toast("Scadenza eliminata"); };
   };
   if($("bCal")) $("bCal").onclick = () => { read(); draftId = null; save(); render(); addToCalendar([i]); };
+  if($("bNotDone")) $("bNotDone").onclick = () => notDone(i);
   if($("bUndo")) $("bUndo").onclick = () => { undo(i, true); edit(id); toast("Annullato ↩︎"); };
   if($("bDone")) once($("bDone"), () => {
     const snap = snapshot(i); // com'era prima del tocco
