@@ -272,9 +272,9 @@ async function scanRun(file){
     $("sAgain").onclick = scanStart; $("sNo").onclick = closeSheet;
     return;
   }
-  scanResult(text, guessType(text));
+  scanResult(text, guessType(text), file);
 }
-function scanResult(text, type){
+function scanResult(text, type, file){
   const ds = findDates(text);
   const props = type ? ANALYZE[type](text, ds) : [];
   const plate = plateIn(text);
@@ -292,16 +292,26 @@ function scanResult(text, type){
       </div>`; }).join("")}
     ${plate && !S.car.plate ? `<label class="toggle">Salva la targa ${esc(plate)}<input type="checkbox" id="rPlate" checked></label>` : ""}
     ${!props.length ? `<div class="tip">${datesList.length ? "Ho letto queste date, ma non so a cosa corrispondono. Scegli il tipo di documento qui sopra oppure inseriscile a mano toccando la voce giusta." : "Non ho trovato date. Riprova con una foto più nitida, più vicina e con più luce."}</div>` : ""}
+    ${file ? `<label class="toggle">📁 Tieni il documento nell'app<input type="checkbox" id="rKeep" checked></label>` : ""}
     ${datesList.length ? `<details style="margin-top:12px"><summary style="color:var(--muted);font-size:14px">Date lette nel documento (${datesList.length})</summary><p style="font-size:14px">${datesList.map(d => esc(itDate(d))).join(" · ")}</p></details>` : ""}
     <div class="actions">
-      ${props.length ? `<button class="btn" id="rOk">Salva le scadenze</button>` : ""}
+      ${props.length ? `<button class="btn" id="rOk">Salva le scadenze</button>` : file ? `<button class="btn" id="rOnly">Salva solo il documento</button>` : ""}
       <button class="btn sec" id="rAgain">Leggi un altro documento</button>
       <button class="btn ghost" id="rNo">Chiudi</button>
     </div>`);
-  $("rType").onchange = e => scanResult(text, e.target.value);
+  $("rType").onchange = e => scanResult(text, e.target.value, file);
+  const keepDoc = async () => {
+    if(!file || !$("rKeep") || !$("rKeep").checked || typeof docAdd !== "function") return;
+    const when = props.find(p => p.paid)?.paid;
+    const kind = type || "altro", y = (when ? parse(when) : today()).getFullYear();
+    const label = {assicurazione:"Assicurazione", bollo:"Ricevuta bollo", libretto:"Libretto", patente:"Patente", revisione:"Revisione", tagliando:"Tagliando"}[kind] || "Documento";
+    try{ await docAdd(file, kind, kind === "libretto" || kind === "patente" ? label : `${label} ${y}`); }catch(e){ toast("Non sono riuscito a salvare il documento."); }
+  };
+  if($("rOnly")) $("rOnly").onclick = async () => { await keepDoc(); closeSheet(); toast("Documento salvato 📁"); };
   $("rAgain").onclick = scanStart;
   $("rNo").onclick = closeSheet;
-  if($("rOk")) $("rOk").onclick = () => {
+  if($("rOk")) $("rOk").onclick = async () => {
+    await keepDoc();
     const saved = [];
     props.forEach((p, n) => {
       const v = $("rDue" + n).value;

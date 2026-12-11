@@ -58,6 +58,26 @@ header h1{margin:0;font-size:26px;line-height:1.1;letter-spacing:-.02em}
 .btn:disabled{opacity:.4}
 .btn.scan{background:#fff;color:var(--ink);box-shadow:inset 0 0 0 2px var(--orange);margin:-4px 0 18px;display:flex;flex-direction:column;align-items:center;gap:2px}
 .btn.scan small{font-weight:500;color:var(--muted);font-size:13.5px}
+.sec-h{display:flex;align-items:center;justify-content:space-between}
+.sec-t{font-size:19px;margin:6px 0 10px;letter-spacing:-.01em}
+.addmini{background:none;border:0;color:var(--orange);font-weight:700;font-size:15px;padding:6px 0}
+.docs{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -18px 22px;padding:2px 18px 10px;scrollbar-width:none}
+.docs::-webkit-scrollbar{display:none}
+.doc{flex:0 0 128px;scroll-snap-align:start;background:#fff;border:0;border-radius:18px;padding:13px;text-align:left;display:flex;flex-direction:column;gap:4px;box-shadow:0 1px 0 var(--line),0 6px 18px rgba(31,42,68,.06)}
+.doc .dic{font-size:26px}
+.doc .dn{font-weight:650;font-size:15px;line-height:1.25;overflow-wrap:anywhere}
+.doc .dd{color:var(--muted);font-size:12.5px}
+.docempty{background:#fff;border-radius:18px;padding:14px 16px;color:var(--muted);font-size:14.5px;flex:1}
+.viewer{position:fixed;inset:0;background:#2A3146;z-index:30;display:none;flex-direction:column}
+.viewer.open{display:flex}
+.vbar{display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top) + 8px) 8px 8px;background:var(--ink);color:#fff}
+.vt{flex:1;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.vbtn{background:rgba(255,255,255,.12);color:#fff;border:0;border-radius:12px;min-width:44px;height:44px;font-size:17px;font-weight:700}
+.vbody{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:8px 8px calc(env(safe-area-inset-bottom) + 16px);display:flex;flex-direction:column;align-items:center;gap:8px}
+.vbody canvas,.vbody img{background:#fff;max-width:100%;border-radius:4px;box-shadow:0 2px 10px rgba(0,0,0,.3)}
+.vbody img{height:auto}
+.vload{color:#fff;text-align:center;margin-top:30vh;padding:0 20px}
+.vload .btn{display:inline-block;width:auto;text-decoration:none}
 .foot{color:var(--muted);font-size:13px;text-align:center;margin-top:16px}
 
 /* scheda */
@@ -90,6 +110,9 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
 
   <div class="hero" id="hero"></div>
   <button class="btn scan" id="scanBtn">📷 Carica un documento<small>polizza, libretto, patente o una ricevuta: le date le trovo io</small></button>
+  <div class="sec-h"><h2 class="sec-t">📁 Documenti</h2><button class="addmini" id="docAddBtn">＋ Aggiungi</button></div>
+  <div class="docs" id="docList"></div>
+  <h2 class="sec-t">⏰ Scadenze</h2>
   <div class="list" id="list"></div>
 
   <div class="actions">
@@ -101,10 +124,11 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
     </div>
     <input type="file" id="impFile" accept=".json,application/json" hidden>
   </div>
-  <p class="foot">I dati restano solo su questo telefono. Gli avvisi arrivano dal Calendario: dopo aver cambiato una data, rimettila nel Calendario.</p>
+  <p class="foot">I dati e i documenti restano solo su questo telefono (la copia li include). Gli avvisi arrivano dal Calendario: dopo aver cambiato una data, rimettila nel Calendario.</p>
 </div>
 
 <div class="back" id="back"><div class="sheet" id="sheet"></div></div>
+<div class="viewer" id="viewer"></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -387,7 +411,10 @@ function addToCalendar(items){
 
 /* ---------- copia dei dati ---------- */
 $("expBtn").onclick = async () => {
-  const text = JSON.stringify(S, null, 2), file = new File([text], "scadenze-auto-backup.json", {type:"application/json"});
+  toast("Preparo la copia…");
+  let docs = [];
+  try{ docs = typeof docsForBackup === "function" ? await docsForBackup() : []; }catch(e){}
+  const text = JSON.stringify({...S, docs}), file = new File([text], `vehicle-copia-${iso(today())}.json`, {type:"application/json"});
   if(navigator.canShare && navigator.canShare({files:[file]})){
     try{ await navigator.share({files:[file], title:"Copia Vehicle"}); }catch(e){}
     return;
@@ -401,12 +428,17 @@ $("impFile").onchange = async e => {
   try{
     const s = JSON.parse(await f.text());
     if(!s || !Array.isArray(s.items)) throw 0;
+    const keepDocs = s.docs;
     s.items = s.items.filter(i => i && typeof i.id === "string").map(i => ({
       id:i.id.slice(0,40), name:String(i.name || "").slice(0,40), icon:"📌", repeat:["1y","2y","none"].includes(i.repeat) ? i.repeat : "1y",
       on:i.on !== false, due:/^\d{4}-\d{2}-\d{2}$/.test(i.due) ? i.due : "", note:String(i.note || "").slice(0,400),
       last:/^\d{4}-\d{2}-\d{2}$/.test(i.last) ? i.last : ""}));
+    s.docs = keepDocs;
     s.car = {name:String(s.car?.name || "").slice(0,30), plate:String(s.car?.plate || "").slice(0,10)};
-    S = fix(s); save(); render(); toast("Dati ripristinati ✓");
+    const docs = s.docs; delete s.docs;
+    S = fix(s); save(); render();
+    const n = typeof docsFromBackup === "function" ? await docsFromBackup(docs) : 0;
+    toast("Dati ripristinati ✓" + (n ? ` (${n} documenti)` : ""));
   }catch(err){ toast("Questo file non è una copia di Vehicle."); }
 };
 
@@ -422,5 +454,6 @@ document.addEventListener("visibilitychange", () => { if(!document.hidden) rende
 if("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
 </script>
 <script src="scan.js"></script>
+<script src="docs.js"></script>
 </body>
 </html>
