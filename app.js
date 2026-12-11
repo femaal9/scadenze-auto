@@ -117,7 +117,8 @@ function fix(s){
     const hist = (Array.isArray(i.hist) ? i.hist : i.prev ? [i.prev] : [])
       .filter(p => p && typeof p === "object" && (DATE_RE.test(p.due) || p.due === "")).slice(-10)
       .map(p => ({due:p.due, last: DATE_RE.test(p.last) ? p.last : "", cal: DATE_RE.test(p.cal) ? p.cal : "", on: p.on !== false,
-        at: DATE_RE.test(p.at) ? p.at : "", what: String(p.what ?? "").slice(0, 24)}));
+        at: DATE_RE.test(p.at) ? p.at : "", what: String(p.what ?? "").slice(0, 24),
+        ...(typeof p.note === "string" ? {note: p.note.slice(0, 400)} : {})}));
     if(hist.length) it.hist = hist;
     if(!PRESETS.some(p => p.id === id)){
       it.name = String(i.name ?? "").slice(0, 40);
@@ -271,13 +272,14 @@ function once(btn, fn){
 
 /* ---------- annulla ---------- */
 // prima di segnare "fatto/pagato/rinnovato" si tiene com'era, così si può tornare indietro anche giorni dopo
-const snapshot = (i, what) => ({due:i.due, last:i.last, cal:i.cal, on:i.on, at:iso(today()), what: what || meta(i).done});
+const snapshot = (i, what, withNote) => ({due:i.due, last:i.last, cal:i.cal, on:i.on, at:iso(today()), what: what || meta(i).done, ...(withNote ? {note:i.note} : {})});
 function remember(i, snap){ i.hist = [...(i.hist || []), snap].slice(-10); }
 const lastStep = i => i.hist && i.hist.length ? i.hist[i.hist.length - 1] : null;
 function undo(i, quiet){
   const p = lastStep(i);
   if(!p) return;
   i.due = p.due; i.last = p.last; i.cal = p.cal; i.on = p.on;
+  if(typeof p.note === "string") i.note = p.note;
   i.hist.pop();
   if(!i.hist.length) delete i.hist;
   save(); render();
@@ -316,6 +318,31 @@ function notDone(i){
   $("nd0").onclick = () => edit(i.id);
 }
 
+// "Azzera questa voce": torna come nuova (si può annullare; i documenti eliminati no)
+function resetSheet(i){
+  const m = meta(i);
+  const docs = typeof DOCS !== "undefined" ? DOCS.filter(d => d.kind === i.id) : [];
+  const fresh = m.repeat === "season" ? nextSeason(m.md) : "";
+  openSheet(`<h2>Azzerare ${esc(m.name)}?</h2>
+    <div class="tip">La voce torna come nuova: ${fresh ? `data ${esc(ilData(fresh))} (quella fissa per legge)` : "senza data"}, senza "${esc(m.done.toLowerCase())} il…" e da rimettere nel Calendario. Si può annullare.</div>
+    ${i.note ? `<label class="toggle">Cancella anche le note<input type="checkbox" id="rsNote"></label>` : ""}
+    ${docs.length ? `<label class="toggle">Elimina anche ${docs.length === 1 ? "il documento" : `i ${docs.length} documenti`} di questa voce<input type="checkbox" id="rsDocs"></label>
+      <p class="foot" style="text-align:left">${docs.map(d => esc(d.name)).join(", ")}. I documenti eliminati non si possono recuperare.</p>` : ""}
+    <div class="actions"><button class="btn danger strong" id="rsYes">Azzera</button><button class="btn ghost" id="rsNo">No, lascia com'è</button></div>`);
+  $("rsNo").onclick = () => edit(i.id);
+  once($("rsYes"), async () => {
+    const delNote = $("rsNote") && $("rsNote").checked, delDocs = $("rsDocs") && $("rsDocs").checked;
+    remember(i, snapshot(i, "Azzerata", true));
+    i.due = fresh; i.last = ""; i.cal = ""; i.on = true;
+    if(delNote) i.note = "";
+    save(); render();
+    let n = 0;
+    if(delDocs) for(const d of docs) if(await docRemove(d)) n++;
+    edit(i.id);
+    toast(`Voce azzerata: ${m.name}${n ? ` e ${n} ${n === 1 ? "documento eliminato" : "documenti eliminati"}` : ""}.`, "Annulla", () => { undo(i, true); edit(i.id); });
+  });
+}
+
 /* ---------- scheda di una scadenza ---------- */
 function nextDue(i, doneOn){
   const m = meta(i);
@@ -351,7 +378,7 @@ function edit(id){
     <div class="actions">
       <button class="btn" id="bSave">Salva</button>
       ${i.due && i.on ? `<button class="btn sec" id="bCal">📅 Metti nel Calendario</button>` : ""}
-      ${custom ? `<button class="btn danger" id="bDel">Elimina questa scadenza</button>` : ""}
+      ${custom ? `<button class="btn danger" id="bDel">Elimina questa scadenza</button>` : `<button class="btn danger" id="bReset">Azzera questa voce</button>`}
     </div>`, true);
 
   const read = () => {
@@ -368,6 +395,7 @@ function edit(id){
     $("bDel2").onclick = () => { S.items = S.items.filter(x => x.id !== id); draftId = null; save(); render(); closeSheet(); toast("Scadenza eliminata"); };
   };
   if($("bCal")) $("bCal").onclick = () => { read(); draftId = null; save(); render(); addToCalendar([i]); };
+  if($("bReset")) $("bReset").onclick = () => resetSheet(i);
   if($("bNotDone")) $("bNotDone").onclick = () => notDone(i);
   if($("bUndo")) $("bUndo").onclick = () => { undo(i, true); edit(id); toast("Annullato ↩︎"); };
   if($("bDone")) once($("bDone"), () => {

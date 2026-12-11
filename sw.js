@@ -1,6 +1,6 @@
 // Fa funzionare l'app anche senza rete. Cambia VERSION a ogni rilascio.
 // Le cache hanno tutte il prefisso "vehicle-": sullo stesso dominio c'è anche il Rig Book, le sue non si toccano.
-const VERSION = "vehicle-shell-v13";
+const VERSION = "vehicle-shell-v14";
 const LIB = "vehicle-lib-v1";
 const SHELL = ["./", "index.html", "app.js", "scan.js", "docs.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "icons/favicon-32.png"];
 const NET_TIMEOUT = 3500; // con rete lenta si usa la copia salvata
