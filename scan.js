@@ -8,8 +8,26 @@ const DOC_TYPES = {
   assicurazione: {name:"Polizza / certificato assicurazione", kw:/polizz|assicura|r\.?c\.?a\b|r\.?c\. auto|responsabilit[aà] civile|compagnia|premio|contraente|massimal/g},
   libretto: {name:"Libretto (carta di circolazione)", kw:/carta di circolazione|immatricola|motorizzazione|telaio|cilindrata|\bd\.1\b|omologazione|libretto|massa/g},
   patente: {name:"Patente", kw:/patente|driving licen|permis de conduire|f[uü]hrerschein|\b4a\b|\b4b\b|categori/g},
-  bollo: {name:"Ricevuta del bollo", kw:/tassa automobilistica|tasse automobilistiche|bollo|pagopa|mesi di validit|regione/g},
+  bollo: {name:"Ricevuta del bollo", kw:/tassa automobilistica|tasse automobilistiche|bollo|pagopa|mesi di validit|validit[aà] mesi|regione|riduzion/g,
+    strong:/tass[ae] automobilistic|bollo auto|pagamento bollo/},
+  revisione: {name:"Ricevuta / certificato di revisione", kw:/revisione|centro revisioni|esito|regolare|ripetere|prenotazione revisione/g,
+    strong:/certificato di revisione|esito\s*:?\s*regolare|centro revisioni/},
+  tagliando: {name:"Fattura del tagliando / officina", kw:/tagliando|officina|filtro olio|olio motore|manodopera|ricambi|km\b/g,
+    strong:/tagliando/},
 };
+DOC_TYPES.assicurazione.strong = /quietanza|certificato di assicurazione|polizza (n|r\.?c)/;
+DOC_TYPES.patente.strong = /patente di guida/;
+DOC_TYPES.libretto.strong = /carta di circolazione/;
+
+// è una ricevuta di pagamento? cerca la data in cui è stato pagato
+const PAY_KW = /ricevuta|quietanza|pagamento|pagato|eseguit|esito.{0,15}(positivo|ok)|importo|addebit|transazione|\bcro\b|\btrn\b|iuv|codice avviso|data operazione/;
+function paymentDate(text, ds){
+  if(!PAY_KW.test(text.toLowerCase())) return null;
+  const full = fullOnly(ds).filter(d => daysTo(d.iso) <= 1 && daysTo(d.iso) > -800);
+  const tagged = full.filter(d => /pagament|pagat|operazion|eseguit|versament|transazion|addebit|contabil|quietanza|incass|data\s*:?\s*$/.test(before(text, d, 35)));
+  const pick = (tagged.length ? tagged : full).sort((a, b) => b.iso.localeCompare(a.iso))[0];
+  return pick ? pick.iso : null;
+}
 
 /* ---------- caricamento librerie ---------- */
 let pdfLib, tessLoaded;
@@ -92,6 +110,9 @@ function findDates(text){
   while((r = full.exec(text))) push(+r[3], +r[2], +r[1], r.index, "full");
   const words = /(?<!\d)(\d{1,2})\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre|gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic)\.?\s+(\d{4})/gi;
   while((r = words.exec(text))) push(+r[3], MESI[r[2].toLowerCase()], +r[1], r.index, "full");
+  // mese scritto a parole senza giorno (es. "scadenza MARZO 2026")
+  const monthYear = /(?<!\d\s{0,2})\b(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\s*[\/\-]?\s*(\d{4})/gi;
+  while((r = monthYear.exec(text))) push(+r[2], MESI[r[1].toLowerCase()], 1, r.index, "my");
   const iso8601 = /(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/g;
   while((r = iso8601.exec(text))) push(+r[1], +r[2], +r[3], r.index, "full");
   const my = /(?<![\d\/.\-])(\d{1,2})\s?[\/\-.]\s?(\d{4})(?![\d\/.\-])/g;
@@ -110,7 +131,7 @@ function guessType(text){
   const t = text.toLowerCase();
   let best = "", score = 0;
   for(const [k, v] of Object.entries(DOC_TYPES)){
-    const n = (t.match(v.kw) || []).length;
+    const n = (t.match(v.kw) || []).length + (v.strong && v.strong.test(t) ? 10 : 0);
     if(n > score){ best = k; score = n; }
   }
   return best;
@@ -135,8 +156,9 @@ const ANALYZE = {
     }).sort((a, b) => b.s - a.s || b.d.iso.localeCompare(a.d.iso));
     if(!cand.length) return [];
     const best = cand[0];
-    return [{id:"assicurazione", due:best.d.iso, sure: best.s >= 3,
-      why: best.s >= 3 ? "Data di scadenza trovata nella polizza." : "Non ho trovato la scritta \"scadenza\": è la data più probabile, controllala."}];
+    const paid = /quietanza|pagat|ricevuta/.test(text.toLowerCase()) ? paymentDate(text, ds) : null;
+    return [{id:"assicurazione", due:best.d.iso, sure: best.s >= 3, paid,
+      why: (paid ? `Pagata il ${itDate(paid)}. ` : "") + (best.s >= 3 ? "Data di scadenza trovata nella polizza." : "Non ho trovato la scritta \"scadenza\": è la data più probabile, controllala.")}];
   },
   libretto(text, ds){
     const out = [], full = fullOnly(ds).filter(d => d.y >= 1970 && daysTo(d.iso) <= 0);
@@ -175,19 +197,56 @@ const ANALYZE = {
       why: tagged ? "Data letta nel campo 4b (scadenza)." : "È la data più lontana sulla patente, di solito è la scadenza (campo 4b)."}];
   },
   bollo(text, ds){
-    const scad = ds.filter(d => /scaden|validit|fino a/.test(before(text, d, 40))).sort((a, b) => b.iso.localeCompare(a.iso))[0];
-    if(!scad) return [];
-    // la ricevuta indica il mese in cui scade il bollo pagato: il prossimo va pagato entro la fine del mese dopo
-    let due = eomIso(scad.y, scad.m + 1);
-    due = nextFuture(due, 1, true);
-    return [{id:"bollo", due, sure:true, why:`Il bollo pagato scade a ${parse(scad.kind === "my" ? scad.iso + "-01" : scad.iso).toLocaleDateString("it-IT", {month:"long", year:"numeric"})}: il prossimo si paga entro la fine del mese dopo.`}];
+    const t = text.toLowerCase();
+    const paid = paymentDate(text, ds);
+    const mm = t.match(/(?:mesi\s*(?:di\s*)?validit[aà]|validit[aà]\s*(?:in\s*)?mesi|n\.?\s*mesi|mesi\s*pagati)\D{0,6}(\d{1,2})/);
+    const months = mm && +mm[1] >= 1 && +mm[1] <= 12 ? +mm[1] : 12;
+    // il mese di scadenza: "scadenza 03/2026", "scadenza marzo 2026", "valido fino al 31/03/2027"...
+    const cand = ds.filter(d => /scaden|scad\.|validit|fino a|valido/.test(before(text, d, 45)) && d.y >= 2000
+        && d.iso !== paid && !/pagament|pagat|operazion|addebit|versament|eseguit|ore\s*$/.test(before(text, d, 22)))
+      .map(d => ({d, end: /fino a|valido|validit[aà] fino/.test(before(text, d, 30))}))
+      .sort((a, b) => (a.d.kind === "my" ? 0 : 1) - (b.d.kind === "my" ? 0 : 1) || b.d.iso.localeCompare(a.d.iso));
+    const ref = paid ? parse(paid) : today();
+    if(!cand.length){
+      if(!paid) return [];
+      // c'è solo la data del pagamento: si suppone 12 mesi da quel mese
+      const p = parse(paid);
+      return [{id:"bollo", due: eomIso(p.getFullYear() + 1, p.getMonth() + 1), sure:false, paid,
+        why:`Pagato il ${itDate(paid)}. Non ho trovato il mese di scadenza: ho contato un anno dal pagamento, controlla.`}];
+    }
+    const {d, end} = cand[0];
+    const monthsBetween = (d.y - ref.getFullYear()) * 12 + (d.m - 1 - ref.getMonth());
+    // se la scadenza è vicina alla data del pagamento è quella appena pagata: si aggiungono i mesi di validità.
+    // se è parecchio dopo, è già la fine del periodo coperto.
+    let endY = d.y, endM = d.m;
+    if(!end && monthsBetween < 4){ endM += months; endY += Math.floor((endM - 1) / 12); endM = (endM - 1) % 12 + 1; }
+    const due = eomIso(endY, endM + 1);
+    const nome = m => new Date(endY, m - 1, 1).toLocaleDateString("it-IT", {month:"long", year:"numeric"});
+    return [{id:"bollo", due, sure:true, paid,
+      why:`${paid ? `Pagato il ${itDate(paid)}. ` : ""}Il bollo pagato vale fino a ${nome(endM)}: il prossimo si paga entro la fine del mese dopo.`}];
+  },
+  revisione(text, ds){
+    const done = fullOnly(ds).filter(d => daysTo(d.iso) <= 1 && daysTo(d.iso) > -1500).sort((a, b) => b.iso.localeCompare(a.iso));
+    const tagged = done.find(d => /revision|esito|data|eseguit|effettuat|controllo/.test(before(text, d, 40)));
+    const l = tagged || done[0];
+    if(!l) return [];
+    const ripetere = /ripetere|non regolare|sospes/.test(text.toLowerCase());
+    return [{id:"revisione", due: eomIso(l.y + 2, l.m), sure: !ripetere, paid: l.iso,
+      why: ripetere ? "Attenzione: il documento dice che la revisione va ripetuta. Controlla la data." : `Revisione fatta il ${itDate(l.iso)}: la prossima entro la fine del mese, tra 2 anni.`}];
+  },
+  tagliando(text, ds){
+    const p = paymentDate(text, ds) || (fullOnly(ds).filter(d => daysTo(d.iso) <= 1).sort((a, b) => b.iso.localeCompare(a.iso))[0] || {}).iso;
+    if(!p) return [];
+    const km = (text.match(/km\D{0,5}(\d{1,3}(?:[.\s]?\d{3})+|\d{4,6})/i) || [])[1];
+    return [{id:"tagliando", due: addYears(p, 1), sure:false, paid:p, note: km ? `Tagliando a ${km.replace(/\s/g, ".")} km` : "",
+      why:`Tagliando fatto il ${itDate(p)}${km ? ` a ${km} km` : ""}: il prossimo tra un anno (o prima, se arrivi ai km del libretto).`}];
   },
 };
 
 /* ---------- interfaccia ---------- */
 function scanStart(){
   openSheet(`<h2>📷 Leggi un documento</h2>
-    <div class="tip">Carica il PDF della polizza oppure fai una foto al libretto, alla patente o alla ricevuta del bollo. Trovo le date e calcolo le scadenze; prima di salvare te le faccio controllare.<br><br>
+    <div class="tip">Carica il PDF della polizza oppure fai una foto al libretto, alla patente o a una ricevuta (bollo, assicurazione, revisione, tagliando). Se è una ricevuta la segno come pagata e calcolo la scadenza dopo; prima di salvare te le faccio controllare.<br><br>
     🔒 Il documento viene letto qui sul telefono e non viene mandato a nessuno.</div>
     <div class="tip">Per le foto: mettilo su un tavolo con buona luce, inquadra solo il documento, niente riflessi.</div>
     <div class="actions">
@@ -226,6 +285,8 @@ function scanResult(text, type){
     ${props.map((p, n) => { const m = meta(S.items.find(i => i.id === p.id) || {id:p.id}); return `
       <div class="tip" style="margin-top:14px">
         <label class="toggle" style="margin:0 0 8px;padding:0"><span>${esc(m.icon)} ${esc(m.name)}${p.sure ? "" : ' <span class="pill p-warn" style="font-size:11px;padding:3px 8px">da controllare</span>'}</span><input type="checkbox" id="rOn${n}" checked></label>
+        ${p.paid ? `<div class="pill p-ok" style="display:inline-block;margin-bottom:8px">✓ ${esc(m.done || "Fatto")} il ${esc(itDate(p.paid))}</div>` : ""}
+        <div style="font-size:13px;font-weight:600;color:var(--muted);margin-bottom:4px">${p.paid ? "Prossima scadenza" : "Scadenza"}</div>
         <input type="date" id="rDue${n}" value="${esc(p.due)}">
         <div style="font-size:13.5px;color:var(--muted);margin-top:8px">${esc(p.why)}</div>
       </div>`; }).join("")}
@@ -246,12 +307,17 @@ function scanResult(text, type){
       const v = $("rDue" + n).value;
       if(!$("rOn" + n).checked || !v) return;
       const it = S.items.find(i => i.id === p.id);
-      if(it){ it.due = v; it.on = true; saved.push(it); }
+      if(it){
+        it.due = v; it.on = true;
+        if(p.paid) it.last = p.paid;
+        if(p.note && !it.note.includes(p.note)) it.note = (it.note ? it.note + "\n" : "") + p.note;
+        saved.push(it);
+      }
     });
     if($("rPlate") && $("rPlate").checked) S.car.plate = plate;
     save(); render();
     if(!saved.length){ closeSheet(); return; }
-    openSheet(`<h2>Fatto 👍</h2><div class="tip">Ho aggiornato: ${saved.map(i => esc(meta(i).name) + " (" + esc(itDate(i.due)) + ")").join(", ")}.<br><br>Mettile nel Calendario così ti arrivano gli avvisi.</div>
+    openSheet(`<h2>Fatto 👍</h2><div class="tip">Ho aggiornato:<br>${saved.map(i => `<b>${esc(meta(i).name)}</b>${i.last === props.find(p => p.id === i.id)?.paid && i.last ? ` — ${esc(meta(i).done.toLowerCase())} il ${esc(itDate(i.last))}` : ""}, prossima scadenza ${esc(itDate(i.due))}`).join("<br>")}.<br><br>Mettile nel Calendario così ti arrivano gli avvisi.</div>
       <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn sec" id="dMore">Leggi un altro documento</button><button class="btn ghost" id="dNo">Dopo</button></div>`);
     $("dCal").onclick = () => { addToCalendar(saved); closeSheet(); };
     $("dMore").onclick = scanStart;

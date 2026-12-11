@@ -43,6 +43,7 @@ header h1{margin:0;font-size:26px;line-height:1.1;letter-spacing:-.02em}
 .txt{flex:1;min-width:0}
 .txt .t{font-weight:650;font-size:17px}
 .txt .d{color:var(--muted);font-size:14px}
+.txt .d.paid{color:#1C7A35;font-weight:600;font-size:13px}
 .pill{font-size:13px;font-weight:700;padding:6px 10px;border-radius:999px;white-space:nowrap;flex:none}
 .p-bad{background:#FDE3E3;color:var(--red)}
 .p-warn{background:#FFF0CC;color:#8A5A00}
@@ -88,7 +89,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
   </header>
 
   <div class="hero" id="hero"></div>
-  <button class="btn scan" id="scanBtn">📷 Carica un documento<small>polizza, libretto, patente o ricevuta del bollo: le date le trovo io</small></button>
+  <button class="btn scan" id="scanBtn">📷 Carica un documento<small>polizza, libretto, patente o una ricevuta: le date le trovo io</small></button>
   <div class="list" id="list"></div>
 
   <div class="actions">
@@ -231,7 +232,7 @@ function render(){
     const m = meta(i), st = status(i);
     return `<button class="item${i.on ? "" : " off"}" data-id="${esc(i.id)}">
       <span class="ic" style="background:${esc(m.color)}">${esc(m.icon)}</span>
-      <span class="txt"><span class="t">${esc(m.name)}</span><br><span class="d">${i.due && i.on ? esc(itDate(i.due)) : i.on ? "Data non inserita" : "Promemoria spento"}</span></span>
+      <span class="txt"><span class="t">${esc(m.name)}</span><br><span class="d">${i.due && i.on ? esc(itDate(i.due)) : i.on ? "Data non inserita" : "Promemoria spento"}</span>${i.last && i.on ? `<br><span class="d paid">✓ ${esc(m.done.toLowerCase())} il ${esc(itDate(i.last))}</span>` : ""}</span>
       <span class="pill ${st.cls}">${esc(st.txt)}</span></button>`;
   }).join("");
   $("calAll").disabled = !dated.length;
