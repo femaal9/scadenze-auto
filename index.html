@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Scadenze Auto</title>
+<title>Vehicle</title>
 <meta name="theme-color" content="#FFF7EC">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Scadenze">
+<meta name="apple-mobile-web-app-title" content="Vehicle">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -82,7 +82,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
   <header>
     <img src="icons/icon-192.png" alt="">
     <div>
-      <h1>Scadenze Auto</h1>
+      <h1>Vehicle</h1>
       <button class="carname" id="carBtn"></button>
     </div>
   </header>
@@ -348,7 +348,7 @@ const trigger = d => d === 0 ? "PT9H" : d === 1 ? "-PT15H" : `-P${d-1}DT15H`;
 function buildIcs(items){
   const stamp = new Date().toISOString().replace(/[-:]/g,"").replace(/\.\d+Z$/,"Z");
   const car = S.car.name || S.car.plate ? ` (${[S.car.name, S.car.plate.toUpperCase()].filter(Boolean).join(" ")})` : "";
-  const L = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Scadenze Auto//IT","CALSCALE:GREGORIAN","METHOD:PUBLISH"];
+  const L = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Vehicle//IT","CALSCALE:GREGORIAN","METHOD:PUBLISH"];
   for(const i of items){
     const m = meta(i), day = i.due.replace(/-/g,""), d = parse(i.due);
     const end = iso(new Date(d.getFullYear(), d.getMonth(), d.getDate()+1)).replace(/-/g,"");
@@ -388,7 +388,7 @@ function addToCalendar(items){
 $("expBtn").onclick = async () => {
   const text = JSON.stringify(S, null, 2), file = new File([text], "scadenze-auto-backup.json", {type:"application/json"});
   if(navigator.canShare && navigator.canShare({files:[file]})){
-    try{ await navigator.share({files:[file], title:"Copia Scadenze Auto"}); }catch(e){}
+    try{ await navigator.share({files:[file], title:"Copia Vehicle"}); }catch(e){}
     return;
   }
   const a = document.createElement("a");
@@ -406,7 +406,7 @@ $("impFile").onchange = async e => {
       last:/^\d{4}-\d{2}-\d{2}$/.test(i.last) ? i.last : ""}));
     s.car = {name:String(s.car?.name || "").slice(0,30), plate:String(s.car?.plate || "").slice(0,10)};
     S = fix(s); save(); render(); toast("Dati ripristinati ✓");
-  }catch(err){ toast("Questo file non è una copia di Scadenze Auto."); }
+  }catch(err){ toast("Questo file non è una copia di Vehicle."); }
 };
 
 /* ---------- avvio ---------- */

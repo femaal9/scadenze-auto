@@ -1,7 +1,7 @@
 {
   "id": "/scadenze-auto/",
-  "name": "Scadenze Auto",
-  "short_name": "Scadenze",
+  "name": "Vehicle",
+  "short_name": "Vehicle",
   "description": "Assicurazione, bollo, revisione, tagliando, gomme e patente: tutte le scadenze dell'auto con promemoria nel Calendario.",
   "lang": "it",
   "start_url": "./",

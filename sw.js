@@ -1,5 +1,5 @@
 // Fa funzionare l'app anche senza rete. Cambia VERSION a ogni rilascio.
-const VERSION = "scadenze-v2";
+const VERSION = "scadenze-v3";
 const SHELL = ["./", "index.html", "scan.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "icons/favicon-32.png"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, {cache: "reload"}))))); });
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== VERSION).map(x => caches.delete(x)))).then(() => self.clients.claim())));
