@@ -1,186 +1,297 @@
 "use strict";
 // Archivio documenti: PDF e foto salvati sul telefono (IndexedDB), apribili subito anche senza rete.
+// Versione 2: le informazioni ("meta") e i byte dei file ("files", come ArrayBuffer) stanno separati:
+// la lista si disegna senza caricare i file, e sull'iPhone gli ArrayBuffer sono più affidabili dei Blob.
 const DOC_KINDS = {
   assicurazione:{name:"Assicurazione", icon:"🛡️"}, bollo:{name:"Bollo", icon:"🧾"}, libretto:{name:"Libretto", icon:"📗"},
   patente:{name:"Patente", icon:"🪪"}, revisione:{name:"Revisione", icon:"🔧"}, tagliando:{name:"Tagliando / officina", icon:"🛢️"},
   altro:{name:"Altro", icon:"📄"},
 };
 const KIND_ORDER = Object.keys(DOC_KINDS);
+const OK_MIME = /^(application\/pdf|image\/(jpeg|png|webp|gif|heic|heif))$/;
+const MAX_DOC = 60e6;     // 60 MB a documento
+const MAX_PAGES = 40;     // pagine mostrate nel visore
 
 /* ---------- database ---------- */
 let dbP;
 function db(){
   return dbP ||= new Promise((ok, ko) => {
-    const r = indexedDB.open("vehicle-docs", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("docs", {keyPath:"id"});
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => ko(r.error);
+    const r = indexedDB.open("vehicle-docs", 2);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      if(!d.objectStoreNames.contains("meta")) d.createObjectStore("meta", {keyPath:"id"});
+      if(!d.objectStoreNames.contains("files")) d.createObjectStore("files");
+    };
+    r.onsuccess = () => {
+      const d = r.result;
+      // l'iPhone può chiudere la connessione quando l'app va in background: la si riapre alla prossima richiesta
+      d.onclose = d.onversionchange = () => { try{ d.close(); }catch(e){} dbP = null; };
+      ok(d);
+    };
+    r.onerror = () => { dbP = null; ko(r.error); };
+    r.onblocked = () => toast("Chiudi le altre finestre di Vehicle e riprova.");
   });
 }
-async function tx(mode, fn){
-  const d = await db();
+async function tx(stores, mode, fn){
+  let d;
+  try{ d = await db(); d.transaction(stores, mode); }
+  catch(e){ dbP = null; d = await db(); } // connessione caduta: un secondo tentativo
   return new Promise((ok, ko) => {
-    const t = d.transaction("docs", mode), st = t.objectStore("docs");
-    const res = fn(st);
-    t.oncomplete = () => ok(res && "result" in res ? res.result : undefined);
+    const t = d.transaction(stores, mode), out = {};
+    fn(...[].concat(stores).map(s => t.objectStore(s)), out);
+    t.oncomplete = () => ok(out.req ? out.req.result : undefined);
     t.onerror = () => ko(t.error);
     t.onabort = () => ko(t.error || new Error("abort"));
   });
 }
-const docsAll = () => tx("readonly", st => st.getAll()).then(a => a || []);
-const docGet = id => tx("readonly", st => st.get(id));
-const docPut = doc => tx("readwrite", st => st.put(doc));
-const docDel = id => tx("readwrite", st => st.delete(id));
-let DOCS = []; // elenco senza i file, per disegnare la lista
+const metaAll = () => tx("meta", "readonly", (m, o) => { o.req = m.getAll(); }).then(a => a || []);
+const metaGet = id => tx("meta", "readonly", (m, o) => { o.req = m.get(id); });
+const fileGet = id => tx("files", "readonly", (f, o) => { o.req = f.get(id); });
+const metaPut = d => tx("meta", "readwrite", m => { m.put(d); });
+const docPutBoth = (d, buf) => tx(["meta","files"], "readwrite", (m, f) => { m.put(d); f.put(buf, d.id); });
+const docDel = id => tx(["meta","files"], "readwrite", (m, f) => { m.delete(id); f.delete(id); });
+
+// sposta i documenti salvati con la versione 1 (Blob nello store "docs")
+async function migrate(){
+  const d = await db();
+  if(!d.objectStoreNames.contains("docs")) return;
+  const old = await tx("docs", "readonly", (s, o) => { o.req = s.getAll(); }).catch(() => []);
+  for(const x of old || []){
+    try{
+      const buf = await x.blob.arrayBuffer();
+      const {blob, ...m} = x;
+      await docPutBoth({...m, size: buf.byteLength}, buf);
+      await tx("docs", "readwrite", s => { s.delete(x.id); });
+    }catch(e){ console.error("migrazione", e); }
+  }
+}
+
+/* ---------- controllo dei file ---------- */
+// guarda i primi byte: deve essere davvero un PDF o un'immagine
+function sniff(buf){
+  const b = new Uint8Array(buf.slice(0, 16));
+  const s = String.fromCharCode(...b);
+  if(s.startsWith("%PDF")) return "application/pdf";
+  if(b[0] === 0xFF && b[1] === 0xD8) return "image/jpeg";
+  if(s.startsWith("\x89PNG")) return "image/png";
+  if(s.startsWith("GIF8")) return "image/gif";
+  if(s.startsWith("RIFF") && s.slice(8, 12) === "WEBP") return "image/webp";
+  if(s.slice(4, 8) === "ftyp" && /heic|heix|mif1|msf1|heim|heis|hevc/.test(s.slice(8, 12))) return "image/heic";
+  return "";
+}
+const newId = () => "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 async function docAdd(file, kind, name){
-  const doc = {id:"d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind: DOC_KINDS[kind] ? kind : "altro",
-    name: (name || defaultDocName(kind, file)).slice(0, 60), mime: file.type || (/\.pdf$/i.test(file.name) ? "application/pdf" : "image/jpeg"),
-    added: iso(today()), size: file.size, blob: file};
-  await docPut(doc);
+  if(file.size > MAX_DOC) throw new Error("big");
+  const buf = await file.arrayBuffer();
+  const mime = sniff(buf);
+  if(!mime) throw new Error("type");
+  const doc = {id:newId(), kind: DOC_KINDS[kind] ? kind : "altro",
+    name: String(name || defaultDocName(kind)).slice(0, 60), mime, added: iso(today()), size: buf.byteLength};
+  await docPutBoth(doc, buf);
   if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   await docsRender();
   return doc;
 }
-function defaultDocName(kind, file){
-  const k = DOC_KINDS[kind] ? DOC_KINDS[kind].name : "Documento";
-  return `${k} ${today().getFullYear()}`;
-}
+const defaultDocName = kind => `${DOC_KINDS[kind] ? DOC_KINDS[kind].name : "Documento"} ${today().getFullYear()}`;
+const docErr = e => e && e.message === "big" ? "Il file è troppo grande (massimo 60 MB)."
+  : e && e.message === "type" ? "Questo file non è un PDF o una foto." : "Non riesco a salvarlo: forse il telefono è pieno.";
 
 /* ---------- lista nella pagina ---------- */
+let DOCS = [], renderSeq = 0;
 async function docsRender(){
-  try{ DOCS = (await docsAll()).map(({blob, ...d}) => d); }catch(e){ DOCS = []; }
-  DOCS.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || b.added.localeCompare(a.added));
+  const my = ++renderSeq;
+  let list = [];
+  try{ list = await metaAll(); }catch(e){ console.error(e); }
+  if(my !== renderSeq) return; // è arrivata una lista più nuova
+  DOCS = list.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || b.added.localeCompare(a.added));
   const box = $("docList");
   if(!DOCS.length){
-    box.innerHTML = `<div class="docempty">Qui tieni polizza, libretto, patente e ricevute, sempre a portata di mano. Quando carichi un documento lo salvo qui.</div>`;
+    box.innerHTML = `<button class="docempty" id="docFirst"><b>📁 Aggiungi il primo documento</b><br>Polizza, libretto, patente, ricevute: li apri in un attimo, anche senza rete.</button>`;
+    $("docFirst").onclick = () => docAddSheet(null);
     return;
   }
   box.innerHTML = DOCS.map(d => `<button class="doc" data-doc="${esc(d.id)}">
-      <span class="dic">${esc(DOC_KINDS[d.kind].icon)}</span>
+      <span class="dic" aria-hidden="true">${esc((DOC_KINDS[d.kind] || DOC_KINDS.altro).icon)}</span>
       <span class="dn">${esc(d.name)}</span>
       <span class="dd">${d.mime === "application/pdf" ? "PDF" : "Foto"} · ${esc(parse(d.added).toLocaleDateString("it-IT", {day:"numeric", month:"short", year:"numeric"}))}</span>
-    </button>`).join("");
+    </button>`).join("") + `<button class="doc add" id="docPlus" aria-label="Aggiungi un documento"><span aria-hidden="true">＋</span>Aggiungi</button>`;
+  $("docPlus").onclick = () => docAddSheet(null);
 }
-$("docList").addEventListener("click", e => { const b = e.target.closest(".doc"); if(b) docOpen(b.dataset.doc); });
+$("docList").addEventListener("click", e => { const b = e.target.closest(".doc[data-doc]"); if(b) docOpen(b.dataset.doc); });
 
 /* ---------- aggiungi senza leggere ---------- */
 function docAddSheet(file){
   openSheet(`<h2>📁 Aggiungi un documento</h2>
-    ${file ? `<div class="tip">${esc(file.name)}</div>` : `<div class="actions" style="margin-top:8px"><button class="btn sec" id="aPick">Scegli file o fai una foto</button></div>`}
+    <div class="actions" style="margin-top:8px"><button class="btn sec" id="aPick">${file ? "✓ " + esc(file.name) : "Scegli file o fai una foto"}</button></div>
     <input type="file" id="aFile" accept="image/*,application/pdf,.pdf" hidden>
     <label for="aKind">Che documento è?</label>
     <select id="aKind">${KIND_ORDER.map(k => `<option value="${k}">${esc(DOC_KINDS[k].icon + " " + DOC_KINDS[k].name)}</option>`).join("")}</select>
     <label for="aName">Nome</label><input id="aName" maxlength="60" placeholder="es. Carta verde 2026">
-    <div class="actions"><button class="btn" id="aOk"${file ? "" : " disabled"}>Salva</button><button class="btn ghost" id="aNo">Chiudi</button></div>`);
-  $("aNo").onclick = closeSheet;
-  if($("aPick")) $("aPick").onclick = () => $("aFile").click();
+    <div class="actions"><button class="btn" id="aOk"${file ? "" : " disabled"}>Salva</button></div>`);
+  $("aPick").onclick = () => $("aFile").click();
   $("aFile").onchange = e => { const f = e.target.files[0]; if(f){ file = f; $("aPick").textContent = "✓ " + f.name; $("aOk").disabled = false; } };
-  $("aOk").onclick = async () => {
+  once($("aOk"), async () => {
     if(!file) return;
     try{ await docAdd(file, $("aKind").value, $("aName").value.trim()); closeSheet(); toast("Documento salvato 📁"); }
-    catch(e){ toast("Non riesco a salvarlo: forse il telefono è pieno."); }
-  };
+    catch(e){ toast(docErr(e)); }
+  });
 }
 $("docAddBtn").onclick = () => docAddSheet(null);
 
 /* ---------- visore ---------- */
-let viewerUrl;
+let viewSeq = 0, viewerUrl = null, viewerPdf = null;
 async function docOpen(id){
-  const d = await docGet(id);
-  if(!d){ docsRender(); return; }
+  const my = ++viewSeq;
+  let d, buf;
+  try{ [d, buf] = await Promise.all([metaGet(id), fileGet(id)]); }
+  catch(e){ console.error(e); toast("Non riesco ad aprire il documento. Riprova."); return; }
+  if(my !== viewSeq) return;
+  if(!d || !buf){ toast("Documento non trovato."); docsRender(); return; }
   const v = $("viewer");
   v.innerHTML = `<div class="vbar">
       <button class="vbtn" id="vClose" aria-label="Chiudi">✕</button>
-      <div class="vt">${esc(DOC_KINDS[d.kind].icon)} ${esc(d.name)}</div>
-      <button class="vbtn" id="vMenu" aria-label="Altro">•••</button>
+      <div class="vt">${esc((DOC_KINDS[d.kind] || DOC_KINDS.altro).icon)} ${esc(d.name)}</div>
+      <button class="vbtn" id="vMenu" aria-label="Opzioni documento">•••</button>
     </div>
     <div class="vbody" id="vBody"><div class="vload">Apro il documento…</div></div>`;
   v.classList.add("open");
-  document.body.style.overflow = "hidden";
+  document.body.classList.add("lock");
   $("vClose").onclick = docClose;
-  $("vMenu").onclick = () => docMenu(d);
+  $("vMenu").onclick = () => docMenu(d, buf);
+  $("vClose").focus({preventScroll:true});
   const body = $("vBody");
-  if(viewerUrl) URL.revokeObjectURL(viewerUrl);
-  viewerUrl = URL.createObjectURL(d.blob);
   if(d.mime !== "application/pdf"){
+    viewerUrl = URL.createObjectURL(new Blob([buf], {type:d.mime}));
     body.innerHTML = `<img src="${viewerUrl}" alt="${esc(d.name)}">`;
     return;
   }
   try{
     const lib = await getPdf();
-    const pdf = await lib.getDocument({data: new Uint8Array(await d.blob.arrayBuffer())}).promise;
+    if(my !== viewSeq) return;
+    const pdf = viewerPdf = await lib.getDocument({data: new Uint8Array(buf.slice(0)), isEvalSupported:false, enableXfa:false}).promise;
+    if(my !== viewSeq){ pdf.destroy(); return; }
     body.innerHTML = "";
-    const w = Math.min(body.clientWidth - 16, 900), dpr = Math.min(window.devicePixelRatio || 1, 3);
-    for(let p = 1; p <= pdf.numPages; p++){
-      if(!$("viewer").classList.contains("open")) return;
-      const page = await pdf.getPage(p), base = page.getViewport({scale:1});
-      const vp = page.getViewport({scale: w / base.width * dpr});
+    const w = Math.min(body.clientWidth - 16, 900), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pages = Math.min(pdf.numPages, MAX_PAGES);
+    for(let p = 1; p <= pages; p++){
+      const page = await pdf.getPage(p);
+      if(my !== viewSeq) return;
+      const base = page.getViewport({scale:1});
+      // sotto i limiti delle immagini dell'iPhone (circa 16 milioni di pixel)
+      const scale = Math.min(w / base.width * dpr, Math.sqrt(16e6 / (base.width * base.height)));
+      const vp = page.getViewport({scale});
       const c = document.createElement("canvas");
-      c.width = vp.width; c.height = vp.height; c.style.width = w + "px";
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height); c.style.width = w + "px";
+      c.setAttribute("aria-label", `Pagina ${p}`);
       body.append(c);
       await page.render({canvasContext: c.getContext("2d"), viewport: vp}).promise;
+      page.cleanup();
+    }
+    if(pdf.numPages > pages && my === viewSeq){
+      body.insertAdjacentHTML("beforeend", `<div class="vload" style="margin:16px 0">Mostro le prime ${pages} pagine su ${pdf.numPages}. Per vederle tutte usa ••• → Condividi.</div>`);
     }
   }catch(e){
-    // senza il lettore (prima volta offline) si apre con il visore del telefono
-    body.innerHTML = `<div class="vload">Non riesco a mostrarlo qui.<br><br><a class="btn" href="${viewerUrl}" target="_blank" rel="noopener">Apri il PDF</a></div>`;
+    if(my !== viewSeq) return;
+    console.error(e);
+    body.innerHTML = `<div class="vload">Non riesco a mostrarlo qui${navigator.onLine ? "" : " senza internet (la prima volta serve la rete)"}.<br><br><button class="btn" id="vShare" style="display:inline-block;width:auto">Apri con un'altra app</button></div>`;
+    $("vShare").onclick = () => shareDoc(d, buf);
   }
 }
-function docClose(){ $("viewer").classList.remove("open"); $("viewer").innerHTML = ""; document.body.style.overflow = ""; }
-function docMenu(d){
+function docClose(){
+  viewSeq++;
+  const v = $("viewer");
+  v.querySelectorAll("canvas").forEach(c => { c.width = c.height = 0; }); // libera la memoria subito
+  v.classList.remove("open"); v.innerHTML = "";
+  if(viewerPdf){ viewerPdf.destroy(); viewerPdf = null; }
+  if(viewerUrl){ URL.revokeObjectURL(viewerUrl); viewerUrl = null; }
+  if(!$("back").classList.contains("open")) document.body.classList.remove("lock");
+}
+function docFile(d, buf){
   const ext = d.mime === "application/pdf" ? "pdf" : (d.mime.split("/")[1] || "jpg").replace("jpeg", "jpg");
-  const file = new File([d.blob], d.name.replace(/[\\/:*?"<>|]/g, "-") + "." + ext, {type: d.mime});
-  const canShare = navigator.canShare && navigator.canShare({files:[file]});
-  openSheet(`<h2>${esc(DOC_KINDS[d.kind].icon)} ${esc(d.name)}</h2>
-    <div class="tip">Aggiunto il ${esc(itDate(d.added))} · ${d.size < 1048576 ? Math.max(1, Math.round(d.size / 1024)) + " KB" : (d.size / 1048576).toFixed(1).replace(".", ",") + " MB"}</div>
+  return new File([buf], d.name.replace(/[\\/:*?"<>|]/g, "-") + "." + ext, {type: d.mime});
+}
+async function shareDoc(d, buf){
+  const file = docFile(d, buf);
+  if(navigator.canShare && navigator.canShare({files:[file]})){
+    try{ await navigator.share({files:[file], title:d.name}); }catch(e){}
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = file.name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+function docMenu(d, buf){
+  const canShare = navigator.canShare && navigator.canShare({files:[docFile(d, buf)]});
+  const size = d.size < 1048576 ? Math.max(1, Math.round(d.size / 1024)) + " KB" : (d.size / 1048576).toFixed(1).replace(".", ",") + " MB";
+  openSheet(`<h2><span aria-hidden="true">${esc((DOC_KINDS[d.kind] || DOC_KINDS.altro).icon)}</span> ${esc(d.name)}</h2>
+    <div class="tip">Aggiunto ${esc(ilData(d.added))} · ${size}</div>
+    <div class="actions" style="margin-top:6px"><button class="btn" id="mShare">${canShare ? "Condividi o salva in File" : "Scarica"}</button></div>
     <label for="mName">Nome</label><input id="mName" value="${esc(d.name)}" maxlength="60">
     <label for="mKind">Tipo</label><select id="mKind">${KIND_ORDER.map(k => `<option value="${k}"${k === d.kind ? " selected" : ""}>${esc(DOC_KINDS[k].icon + " " + DOC_KINDS[k].name)}</option>`).join("")}</select>
     <div class="actions">
-      <button class="btn" id="mShare">${canShare ? "Condividi o salva in File" : "Scarica"}</button>
       <button class="btn sec" id="mSave">Salva le modifiche</button>
       <button class="btn danger" id="mDel">Elimina documento</button>
-      <button class="btn ghost" id="mNo">Chiudi</button>
     </div>`);
-  $("back").style.zIndex = 40;
-  const done = () => { $("back").style.zIndex = ""; closeSheet(); };
-  $("mNo").onclick = done;
-  $("mShare").onclick = async () => {
-    if(canShare){ try{ await navigator.share({files:[file], title:d.name}); }catch(e){} return; }
-    const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
-  };
-  $("mSave").onclick = async () => {
-    d.name = $("mName").value.trim() || d.name; d.kind = $("mKind").value;
-    await docPut(d); await docsRender(); done();
-    $("viewer").querySelector(".vt").textContent = DOC_KINDS[d.kind].icon + " " + d.name;
-  };
+  $("back").style.zIndex = 40; // sopra il visore; closeSheet lo rimette a posto
+  $("mShare").onclick = () => shareDoc(d, buf);
+  once($("mSave"), async () => {
+    d.name = $("mName").value.trim() || d.name; d.kind = DOC_KINDS[$("mKind").value] ? $("mKind").value : "altro";
+    try{ await metaPut(d); }catch(e){ toast("Non riesco a salvare."); return; }
+    await docsRender(); closeSheet();
+    const t = $("viewer").querySelector(".vt"); if(t) t.textContent = DOC_KINDS[d.kind].icon + " " + d.name;
+  });
   $("mDel").onclick = () => {
-    $("mDel").outerHTML = `<button class="btn danger" id="mDel2" style="background:var(--red);color:#fff">Tocca di nuovo per eliminare</button>`;
-    $("mDel2").onclick = async () => { await docDel(d.id); await docsRender(); done(); docClose(); toast("Documento eliminato"); };
+    $("mDel").outerHTML = `<button class="btn danger strong" id="mDel2">Tocca di nuovo per eliminare</button>`;
+    once($("mDel2"), async () => {
+      try{ await docDel(d.id); }catch(e){ toast("Non riesco a eliminarlo."); return; }
+      await docsRender(); closeSheet(); docClose(); toast("Documento eliminato");
+    });
   };
 }
 
 /* ---------- copia dei dati: anche i documenti ---------- */
-const blobToB64 = b => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.readAsDataURL(b); });
-async function docsForBackup(){
-  const all = await docsAll();
-  return Promise.all(all.map(async d => ({id:d.id, kind:d.kind, name:d.name, mime:d.mime, added:d.added, size:d.size, data: await blobToB64(d.blob)})));
+function bufToB64(buf){
+  const b = new Uint8Array(buf);
+  if(b.toBase64) return b.toBase64();
+  let s = "";
+  for(let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+// aggiunge i documenti alla copia un pezzo alla volta (niente stringa gigante in memoria)
+async function docsBackupParts(parts){
+  const list = await metaAll();
+  let n = 0;
+  for(const d of list){
+    const buf = await fileGet(d.id).catch(() => null);
+    if(!buf) continue;
+    parts.push(n ? "," : "", JSON.stringify({id:d.id, kind:d.kind, name:d.name, mime:d.mime, added:d.added, data:""}).replace(/""}$/, '"'), bufToB64(buf), '"}');
+    n++;
+  }
+  return n;
+}
+function b64ToBuf(s){
+  if(Uint8Array.fromBase64) return Uint8Array.fromBase64(s).buffer;
+  const bin = atob(s), u = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u.buffer;
 }
 async function docsFromBackup(list){
   if(!Array.isArray(list)) return 0;
   let n = 0;
-  for(const d of list){
-    if(!d || typeof d.data !== "string" || !/^(application\/pdf|image\/[a-z0-9.+-]+)$/.test(d.mime || "")) continue;
+  for(const d of list.slice(0, 300)){
+    if(!d || typeof d.data !== "string" || d.data.length > MAX_DOC * 1.4) continue;
     try{
-      const bin = atob(d.data), u = new Uint8Array(bin.length);
-      for(let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-      await docPut({id: String(d.id || "").replace(/[^a-z0-9]/gi, "").slice(0, 30) || "d" + Date.now().toString(36) + n,
-        kind: DOC_KINDS[d.kind] ? d.kind : "altro", name: String(d.name || "Documento").slice(0, 60), mime: d.mime,
-        added: /^\d{4}-\d{2}-\d{2}$/.test(d.added) ? d.added : iso(today()), size: u.length, blob: new Blob([u], {type: d.mime})});
+      const buf = b64ToBuf(d.data), mime = sniff(buf);
+      if(!mime || !OK_MIME.test(mime)) continue;
+      const id = String(d.id || "").replace(/[^a-z0-9]/gi, "").slice(0, 30) || newId();
+      await docPutBoth({id, kind: DOC_KINDS[d.kind] ? d.kind : "altro", name: String(d.name || "Documento").slice(0, 60), mime,
+        added: DATE_RE.test(d.added) ? d.added : iso(today()), size: buf.byteLength}, buf);
       n++;
-    }catch(e){}
+    }catch(e){ console.error(e); }
   }
   await docsRender();
   return n;
 }
 
-docsRender();
+migrate().catch(e => console.error(e)).finally(docsRender);

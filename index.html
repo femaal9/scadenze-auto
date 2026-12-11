@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net blob:; worker-src 'self' blob: https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net data: blob:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
 <title>Vehicle</title>
 <meta name="theme-color" content="#FFF7EC">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -14,10 +17,13 @@
 <style>
 :root{
   --bg:#FFF7EC; --card:#fff; --ink:#1F2A44; --muted:#6B7285; --line:#EFE4D3;
-  --orange:#FF6B35; --red:#E5383B; --amber:#F4A100; --green:#2BA84A;
+  --orange:#E8521C; --orange-ink:#C2410C; --red:#CF2F32; --amber:#F4A100; --green:#1E7B3A;
   --r:22px;
 }
-*{box-sizing:border-box}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+:root{color-scheme:light}
+body.lock{overflow:hidden}
+:focus-visible{outline:3px solid var(--orange-ink);outline-offset:2px}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Rounded","Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
@@ -26,15 +32,20 @@ button{cursor:pointer}
 header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
 header img{width:52px;height:52px;border-radius:14px;flex:none}
 header h1{margin:0;font-size:26px;line-height:1.1;letter-spacing:-.02em}
-.carname{background:none;border:0;padding:0;color:var(--muted);font-size:15px;text-align:left}
+.carname{background:none;border:0;padding:0;min-height:44px;color:var(--muted);font-size:15px;text-align:left}
 .carname b{color:var(--ink)}
 
 .hero{background:var(--ink);color:#fff;border-radius:var(--r);padding:20px;margin-bottom:18px}
-.hero small{opacity:.7;font-size:14px}
+.hero small{opacity:.88;font-size:14px}
 .hero .big{font-size:24px;font-weight:700;margin:4px 0 2px;letter-spacing:-.01em}
 .hero.ok{background:var(--green)}
 .hero.warn{background:var(--amber);color:var(--ink)}
 .hero.bad{background:var(--red)}
+.hero.start{background:#fff;color:var(--ink);box-shadow:inset 0 0 0 2px var(--orange)}
+.hint{display:flex;gap:12px;align-items:flex-start;background:#fff;border-radius:18px;padding:14px 16px;margin-bottom:14px;font-size:14.5px;box-shadow:0 1px 0 var(--line)}
+.hint[hidden]{display:none}
+.hint p{margin:0;flex:1}
+.hint button{background:none;border:0;color:var(--muted);font-size:18px;min-width:44px;min-height:44px;margin:-12px -12px 0 0}
 
 .list{display:flex;flex-direction:column;gap:12px}
 .item{display:flex;align-items:center;gap:14px;background:var(--card);border:0;border-radius:var(--r);padding:16px;text-align:left;width:100%;box-shadow:0 1px 0 var(--line),0 6px 18px rgba(31,42,68,.06)}
@@ -44,36 +55,45 @@ header h1{margin:0;font-size:26px;line-height:1.1;letter-spacing:-.02em}
 .txt .t{font-weight:650;font-size:17px}
 .txt .d{color:var(--muted);font-size:14px}
 .txt .d.paid{color:#1C7A35;font-weight:600;font-size:13px}
+.txt .d.caltodo{color:#8A5A00;font-weight:600;font-size:13px}
 .pill{font-size:13px;font-weight:700;padding:6px 10px;border-radius:999px;white-space:nowrap;flex:none}
-.p-bad{background:#FDE3E3;color:var(--red)}
+.p-bad{background:#FDE3E3;color:#B42318}
 .p-warn{background:#FFF0CC;color:#8A5A00}
 .p-ok{background:#DDF3E2;color:#1C7A35}
-.p-none{background:#EEF0F4;color:var(--muted)}
+.p-none{background:#EEF0F4;color:#5B6275}
 
 .actions{display:flex;flex-direction:column;gap:10px;margin-top:22px}
-.btn{border:0;border-radius:16px;padding:15px 18px;font-weight:650;background:var(--orange);color:#fff;width:100%}
+.btn{border:0;border-radius:16px;padding:15px 18px;font-weight:650;background:var(--orange);color:#fff;width:100%;display:block;text-align:center;text-decoration:none;min-height:50px}
+.item,.btn,.doc{transition:transform .12s}
+.item:active,.btn:active,.doc:active{transform:scale(.98)}
+.btn.done{background:#E6F4EA;color:var(--green);margin-top:12px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.btn.done small{font-weight:500;font-size:13.5px}
+.btn.danger.strong{background:var(--red);color:#fff}
 .btn.sec{background:#fff;color:var(--ink);box-shadow:inset 0 0 0 2px var(--line)}
-.btn.ghost{background:none;color:var(--muted);font-weight:500;padding:10px}
+.btn.ghost{background:none;color:var(--muted);font-weight:500;padding:10px;min-height:44px}
 .btn.danger{background:none;color:var(--red);font-weight:600}
 .btn:disabled{opacity:.4}
 .btn.scan{background:#fff;color:var(--ink);box-shadow:inset 0 0 0 2px var(--orange);margin:-4px 0 18px;display:flex;flex-direction:column;align-items:center;gap:2px}
 .btn.scan small{font-weight:500;color:var(--muted);font-size:13.5px}
 .sec-h{display:flex;align-items:center;justify-content:space-between}
 .sec-t{font-size:19px;margin:6px 0 10px;letter-spacing:-.01em}
-.addmini{background:none;border:0;color:var(--orange);font-weight:700;font-size:15px;padding:6px 0}
+.addmini{background:none;border:0;color:var(--orange-ink);font-weight:700;font-size:15px;padding:12px 4px;min-height:44px}
 .docs{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -18px 22px;padding:2px 18px 10px;scrollbar-width:none}
 .docs::-webkit-scrollbar{display:none}
 .doc{flex:0 0 128px;scroll-snap-align:start;background:#fff;border:0;border-radius:18px;padding:13px;text-align:left;display:flex;flex-direction:column;gap:4px;box-shadow:0 1px 0 var(--line),0 6px 18px rgba(31,42,68,.06)}
 .doc .dic{font-size:26px}
 .doc .dn{font-weight:650;font-size:15px;line-height:1.25;overflow-wrap:anywhere}
 .doc .dd{color:var(--muted);font-size:12.5px}
-.docempty{background:#fff;border-radius:18px;padding:14px 16px;color:var(--muted);font-size:14.5px;flex:1}
+.docempty{background:#fff;border:0;border-radius:18px;padding:14px 16px;color:var(--muted);font-size:14.5px;flex:1;text-align:left;box-shadow:inset 0 0 0 2px var(--line)}
+.docempty b{color:var(--ink)}
+.doc.add{background:none;box-shadow:inset 0 0 0 2px var(--line);border:0;align-items:center;justify-content:center;color:var(--orange-ink);font-weight:700;flex-basis:96px}
+.doc.add span{font-size:28px;line-height:1}
 .viewer{position:fixed;inset:0;background:#2A3146;z-index:30;display:none;flex-direction:column}
 .viewer.open{display:flex}
 .vbar{display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top) + 8px) 8px 8px;background:var(--ink);color:#fff}
 .vt{flex:1;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
 .vbtn{background:rgba(255,255,255,.12);color:#fff;border:0;border-radius:12px;min-width:44px;height:44px;font-size:17px;font-weight:700}
-.vbody{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:8px 8px calc(env(safe-area-inset-bottom) + 16px);display:flex;flex-direction:column;align-items:center;gap:8px}
+.vbody{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:8px 8px calc(env(safe-area-inset-bottom) + 16px);display:flex;flex-direction:column;align-items:center;gap:8px}
 .vbody canvas,.vbody img{background:#fff;max-width:100%;border-radius:4px;box-shadow:0 2px 10px rgba(0,0,0,.3)}
 .vbody img{height:auto}
 .vload{color:#fff;text-align:center;margin-top:30vh;padding:0 20px}
@@ -83,40 +103,53 @@ header h1{margin:0;font-size:26px;line-height:1.1;letter-spacing:-.02em}
 /* scheda */
 .back{position:fixed;inset:0;background:rgba(31,42,68,.45);display:none;align-items:flex-end;justify-content:center;z-index:10}
 .back.open{display:flex}
-.sheet{background:var(--bg);width:100%;max-width:560px;max-height:92vh;overflow:auto;border-radius:26px 26px 0 0;padding:22px 18px calc(env(safe-area-inset-bottom) + 22px)}
+.sheet{position:relative;background:var(--bg);width:100%;max-width:560px;max-height:92vh;max-height:92dvh;overflow:auto;overscroll-behavior:contain;border-radius:26px 26px 0 0;padding:22px 18px calc(env(safe-area-inset-bottom) + 22px);outline:none}
+.back.open{animation:fade .2s}
+.back.open .sheet{animation:up .28s cubic-bezier(.2,.9,.3,1)}
+@keyframes up{from{transform:translateY(100%)}}
+@keyframes fade{from{background:transparent}}
+.grab{width:40px;height:5px;border-radius:3px;background:#E2D6C3;margin:-10px auto 12px}
+.x{position:absolute;top:10px;right:10px;width:44px;height:44px;border:0;border-radius:50%;background:#fff;color:var(--muted);font-size:17px;font-weight:700}
+.sheet h2{padding-right:44px}
 .sheet h2{margin:0 0 4px;font-size:22px;display:flex;align-items:center;gap:10px}
 .tip{background:#fff;border-radius:16px;padding:12px 14px;font-size:14.5px;color:#3B4460;margin:12px 0}
 label{display:block;font-size:14px;font-weight:600;color:var(--muted);margin:14px 0 6px}
 input,select,textarea{width:100%;border:2px solid var(--line);background:#fff;border-radius:14px;padding:12px 14px;min-height:50px}
+input[type=date]{-webkit-appearance:none;appearance:none;display:block;min-width:0;text-align:left}
+input[type=date]::-webkit-date-and-time-value{text-align:left}
 textarea{min-height:80px;resize:vertical}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
 .row{display:flex;gap:10px}
 .row>*{flex:1}
-.toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#fff;border-radius:14px;padding:12px 14px;margin-top:14px;font-weight:600}
+.toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#fff;border-radius:14px;padding:12px 14px;margin-top:14px;font-weight:600;min-height:52px;color:var(--ink)}
 .toggle input{width:24px;height:24px;min-height:0;accent-color:var(--orange)}
 .sheet .actions{margin-top:18px}
-.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 24px);transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:14px;font-size:15px;z-index:20;display:none;max-width:90vw;text-align:center}
+.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 24px);transform:translate(-50%,12px);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;background:var(--ink);color:#fff;padding:12px 18px;border-radius:14px;font-size:15px;z-index:50;max-width:92vw;text-align:center}
+.toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.toast button{background:#fff;color:var(--ink);border:0;border-radius:10px;padding:8px 12px;margin-left:8px;font-weight:700;min-height:40px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <img src="icons/icon-192.png" alt="">
+    <img src="icons/icon-192.png" alt="" width="52" height="52">
     <div>
       <h1>Vehicle</h1>
       <button class="carname" id="carBtn"></button>
     </div>
   </header>
 
-  <div class="hero" id="hero"></div>
-  <button class="btn scan" id="scanBtn">📷 Carica un documento<small>polizza, libretto, patente o una ricevuta: le date le trovo io</small></button>
-  <div class="sec-h"><h2 class="sec-t">📁 Documenti</h2><button class="addmini" id="docAddBtn">＋ Aggiungi</button></div>
+  <div class="hint" id="hint" hidden><span aria-hidden="true">📲</span><p><b>Installala come app:</b> tocca Condividi ⬆︎ in basso, poi "Aggiungi alla schermata Home". Attenzione: i dati di Safari e quelli dell'app sono separati, quindi inserisci le date dopo averla installata.</p><button id="hintX" aria-label="Chiudi il suggerimento">✕</button></div>
+  <div class="hero" id="hero" aria-live="polite"></div>
+  <button class="btn scan" id="scanBtn"><span><span aria-hidden="true">📷</span> Carica un documento</span><small>polizza, libretto, patente o una ricevuta: le date le trovo io</small></button>
+  <div class="sec-h"><h2 class="sec-t"><span aria-hidden="true">📁</span> Documenti</h2><button class="addmini" id="docAddBtn">＋ Aggiungi</button></div>
   <div class="docs" id="docList"></div>
-  <h2 class="sec-t">⏰ Scadenze</h2>
+  <h2 class="sec-t"><span aria-hidden="true">⏰</span> Scadenze</h2>
   <div class="list" id="list"></div>
 
   <div class="actions">
-    <button class="btn" id="calAll">📅 Metti tutte le scadenze nel Calendario</button>
+    <button class="btn" id="calAll">📅 Metti le scadenze nel Calendario</button>
     <button class="btn sec" id="addBtn">＋ Aggiungi un'altra scadenza</button>
     <div class="row">
       <button class="btn ghost" id="expBtn">Salva copia dei dati</button>
@@ -124,335 +157,14 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
     </div>
     <input type="file" id="impFile" accept=".json,application/json" hidden>
   </div>
-  <p class="foot">I dati e i documenti restano solo su questo telefono (la copia li include). Gli avvisi arrivano dal Calendario: dopo aver cambiato una data, rimettila nel Calendario.</p>
+  <p class="foot">I dati e i documenti restano solo su questo telefono (la copia li include). Gli avvisi arrivano dal Calendario: quando una data cambia, la voce mostra "📅 manca nel Calendario".</p>
 </div>
 
-<div class="back" id="back"><div class="sheet" id="sheet"></div></div>
-<div class="viewer" id="viewer"></div>
-<div class="toast" id="toast"></div>
+<div class="back" id="back"><div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetT" tabindex="-1"></div></div>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Documento"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script>
-"use strict";
-const KEY = "scadenzeauto.v1";
-const APP_URL = "https://femaal9.github.io/scadenze-auto/";
-
-/* ---------- regole delle scadenze ---------- */
-// repeat: "1y" | "2y" | "season" (date fisse ogni anno) | "ask" (chiede la nuova data) | "none"
-// eom: la scadenza vale fino a fine mese
-// alarms: giorni prima della scadenza in cui suona l'avviso (massimo 2: l'iPhone ne mostra 2)
-const PRESETS = [
-  {id:"assicurazione", name:"Assicurazione RC", icon:"🛡️", color:"#E3EEFF", repeat:"1y", alarms:[20,3],
-   tip:"La data è sul contratto o nell'app della compagnia. Dopo la scadenza hai 15 giorni di tolleranza in cui sei ancora coperto, ma poi l'auto non può circolare. Un mese prima è il momento giusto per confrontare i preventivi.",
-   done:"Rinnovata"},
-  {id:"bollo", name:"Bollo auto", icon:"🧾", color:"#FFF0CC", repeat:"1y", eom:true, alarms:[15,2],
-   tip:"Il bollo si paga entro l'ultimo giorno del mese dopo quello di scadenza (es. scade a marzo → paghi entro il 30 aprile). Inserisci qui la data entro cui pagare. Lo paghi con PagoPA, in tabaccheria, alle Poste o dall'app della banca.",
-   done:"Pagato"},
-  {id:"revisione", name:"Revisione", icon:"🔧", color:"#DDF3E2", repeat:"2y", eom:true, alarms:[30,5],
-   tip:"La prima revisione si fa 4 anni dopo l'immatricolazione, poi ogni 2 anni, entro la fine del mese. Trovi la data dell'ultima sul libretto (etichetta) o sul Portale dell'Automobilista. Si prenota in officina con qualche settimana di anticipo.",
-   done:"Fatta"},
-  {id:"tagliando", name:"Tagliando", icon:"🛢️", color:"#FDE3E3", repeat:"1y", alarms:[20,1],
-   tip:"Di solito una volta all'anno oppure ogni 15.000–30.000 km (guarda il libretto di manutenzione). Scrivi nelle note i km dell'ultimo tagliando.",
-   done:"Fatto"},
-  {id:"invernali", name:"Gomme invernali", icon:"❄️", color:"#E6F6FB", repeat:"season", md:"11-15", alarms:[25,3],
-   tip:"Dal 15 novembre al 15 aprile su molte strade servono gomme invernali o catene a bordo. Puoi montarle dal 15 ottobre. Se hai gomme 4 stagioni spegni questo promemoria.",
-   done:"Montate"},
-  {id:"estive", name:"Gomme estive", icon:"☀️", color:"#FFF3DD", repeat:"season", md:"05-15", alarms:[25,3],
-   tip:"Le gomme invernali con codice di velocità più basso di quello del libretto vanno tolte entro il 15 maggio (le puoi cambiare dal 15 aprile). Se hai gomme 4 stagioni spegni questo promemoria.",
-   done:"Montate"},
-  {id:"patente", name:"Patente", icon:"🪪", color:"#EFE7FF", repeat:"ask", alarms:[90,30],
-   tip:"La data di scadenza è sul fronte della patente (campo 4b). Per rinnovarla serve la visita medica: muoviti 2–3 mesi prima. Dura 10 anni fino a 50 anni, 5 anni fino a 70, poi 3 e 2.",
-   done:"Rinnovata"},
-];
-
-/* ---------- date ---------- */
-const pad = n => String(n).padStart(2,"0");
-const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-const parse = s => { const [y,m,d] = s.split("-").map(Number); return new Date(y, m-1, d); };
-const today = () => { const t = new Date(); return new Date(t.getFullYear(), t.getMonth(), t.getDate()); };
-const daysTo = s => Math.round((parse(s) - today()) / 864e5);
-const itDate = s => parse(s).toLocaleDateString("it-IT", {day:"numeric", month:"long", year:"numeric"});
-const endOfMonth = d => new Date(d.getFullYear(), d.getMonth()+1, 0);
-function addYears(s, n, eom){
-  const d = parse(s), y = d.getFullYear()+n, m = d.getMonth();
-  let r = new Date(y, m, Math.min(d.getDate(), new Date(y, m+1, 0).getDate()));
-  if(eom) r = endOfMonth(r);
-  return iso(r);
-}
-function nextSeason(md, after){ // prossima data fissa (MM-GG) dopo "after"
-  const a = after ? parse(after) : today();
-  let d = new Date(a.getFullYear(), Number(md.slice(0,2))-1, Number(md.slice(3)));
-  if(after ? d <= a : d < a) d.setFullYear(d.getFullYear()+1);
-  return iso(d);
-}
-
-/* ---------- dati ---------- */
-function blank(){
-  return {car:{name:"", plate:""}, items: PRESETS.map(p => ({
-    id:p.id, on:true, due: p.repeat === "season" ? nextSeason(p.md) : "", note:"", last:""
-  }))};
-}
-function load(){
-  try{
-    const s = JSON.parse(localStorage.getItem(KEY));
-    if(s && Array.isArray(s.items)) return fix(s);
-  }catch(e){}
-  return blank();
-}
-function fix(s){
-  s.car = s.car || {name:"", plate:""};
-  for(const p of PRESETS) if(!s.items.some(i => i.id === p.id)) s.items.push({id:p.id, on:true, due:"", note:"", last:""});
-  // le date stagionali passate da troppo si spostano all'anno dopo solo se segnate come fatte: qui non tocchiamo niente
-  return s;
-}
-let S = load();
-const save = () => localStorage.setItem(KEY, JSON.stringify(S));
-const preset = id => PRESETS.find(p => p.id === id);
-const meta = i => preset(i.id) || {name:i.name || "Nuova scadenza", icon:i.icon || "📌", color:"#EEF0F4", repeat:i.repeat || "none", alarms:[14,1], done:"Fatto",
-  tip:"Una scadenza tua: scegli la data e ogni quanto si ripete."};
-
-/* ---------- vista ---------- */
-const $ = id => document.getElementById(id);
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-function status(i){
-  if(!i.on) return {cls:"p-none", txt:"Spento", lvl:-1};
-  if(!i.due) return {cls:"p-none", txt:"Metti la data", lvl:0};
-  const n = daysTo(i.due);
-  if(n < 0) return {cls:"p-bad", txt: n === -1 ? "Scaduta ieri" : `Scaduta da ${-n} gg`, lvl:3};
-  if(n === 0) return {cls:"p-bad", txt:"Oggi!", lvl:3};
-  if(n <= 7) return {cls:"p-bad", txt: n === 1 ? "Domani" : `Tra ${n} gg`, lvl:3};
-  if(n <= 30) return {cls:"p-warn", txt:`Tra ${n} gg`, lvl:2};
-  if(n <= 60) return {cls:"p-ok", txt:`Tra ${n} gg`, lvl:1};
-  const mesi = Math.round(n/30.4);
-  return {cls:"p-ok", txt: mesi >= 12 ? `Tra ${(n/365).toFixed(1).replace(".0","").replace(".",",")} anni` : `Tra ${mesi} mesi`, lvl:1};
-}
-function sorted(){
-  return [...S.items].sort((a,b) => {
-    if(a.on !== b.on) return a.on ? -1 : 1;
-    if(!a.due !== !b.due) return a.due ? -1 : 1;
-    return (a.due || "").localeCompare(b.due || "");
-  });
-}
-function render(){
-  const c = S.car;
-  $("carBtn").innerHTML = c.name || c.plate ? `<b>${esc(c.name || "La mia auto")}</b>${c.plate ? " · " + esc(c.plate.toUpperCase()) : ""} ✎` : "Tocca per dare un nome alla tua auto ✎";
-
-  const on = S.items.filter(i => i.on);
-  const missing = on.filter(i => !i.due);
-  const dated = on.filter(i => i.due).sort((a,b) => a.due.localeCompare(b.due));
-  const late = dated.filter(i => daysTo(i.due) < 0);
-  const hero = $("hero");
-  if(late.length){
-    hero.className = "hero bad";
-    hero.innerHTML = `<small>Attenzione</small><div class="big">${late.length === 1 ? esc(meta(late[0]).name) + " è scaduta" : late.length + " scadenze sono passate"}</div><small>Sistemala e poi tocca "${esc(meta(late[0]).done)}".</small>`;
-  }else if(missing.length === on.length){
-    hero.className = "hero";
-    hero.innerHTML = `<small>Per iniziare</small><div class="big">Tocca ogni voce e metti la data</div><small>Bastano 2 minuti con il libretto e la patente in mano.</small>`;
-  }else if(dated.length){
-    const n = dated[0], d = daysTo(n.due);
-    hero.className = "hero " + (d <= 7 ? "bad" : d <= 30 ? "warn" : "ok");
-    hero.innerHTML = `<small>Prossima scadenza</small><div class="big">${esc(meta(n).name)} · ${d === 0 ? "oggi" : d === 1 ? "domani" : "tra " + d + " giorni"}</div><small>${esc(itDate(n.due))}${missing.length ? ` · mancano ${missing.length} date da inserire` : ""}</small>`;
-  }
-  $("list").innerHTML = sorted().map(i => {
-    const m = meta(i), st = status(i);
-    return `<button class="item${i.on ? "" : " off"}" data-id="${esc(i.id)}">
-      <span class="ic" style="background:${esc(m.color)}">${esc(m.icon)}</span>
-      <span class="txt"><span class="t">${esc(m.name)}</span><br><span class="d">${i.due && i.on ? esc(itDate(i.due)) : i.on ? "Data non inserita" : "Promemoria spento"}</span>${i.last && i.on ? `<br><span class="d paid">✓ ${esc(m.done.toLowerCase())} il ${esc(itDate(i.last))}</span>` : ""}</span>
-      <span class="pill ${st.cls}">${esc(st.txt)}</span></button>`;
-  }).join("");
-  $("calAll").disabled = !dated.length;
-}
-
-/* ---------- scheda di una scadenza ---------- */
-function openSheet(html){ $("sheet").innerHTML = html; $("back").classList.add("open"); $("sheet").scrollTop = 0; }
-function closeSheet(){ $("back").classList.remove("open"); }
-$("back").addEventListener("click", e => { if(e.target.id === "back") closeSheet(); });
-
-function nextDue(i){
-  const m = meta(i);
-  if(!i.due) return "";
-  if(m.repeat === "1y") return addYears(i.due, 1, m.eom);
-  if(m.repeat === "2y") return addYears(i.due, 2, m.eom);
-  if(m.repeat === "season") return nextSeason(m.md, i.due);
-  return "";
-}
-const repeatLabel = r => ({"1y":"ogni anno","2y":"ogni 2 anni","season":"ogni anno","ask":"alla data che inserisci","none":"una volta sola"}[r]);
-
-function edit(id){
-  const i = S.items.find(x => x.id === id), m = meta(i), custom = !preset(id);
-  const nd = nextDue(i);
-  openSheet(`
-    <h2><span class="ic" style="background:${esc(m.color)};width:40px;height:40px;font-size:21px">${esc(m.icon)}</span>${esc(m.name)}</h2>
-    <div class="tip">${esc(m.tip)}</div>
-    ${custom ? `<label for="fName">Nome</label><input id="fName" value="${esc(i.name)}" maxlength="40">
-      <label for="fRep">Si ripete</label><select id="fRep">
-        ${["1y","2y","none"].map(r => `<option value="${r}"${i.repeat === r ? " selected" : ""}>${repeatLabel(r)}</option>`).join("")}</select>` : ""}
-    <label for="fDue">${id === "bollo" ? "Da pagare entro il" : "Scade il"}</label>
-    <input type="date" id="fDue" value="${esc(i.due)}">
-    <label for="fNote">Note (compagnia, importo, km, officina…)</label>
-    <textarea id="fNote" maxlength="400">${esc(i.note)}</textarea>
-    ${i.last ? `<p class="foot" style="text-align:left">Ultima volta segnata: ${esc(itDate(i.last))}</p>` : ""}
-    <label class="toggle">Ricordamelo<input type="checkbox" id="fOn"${i.on ? " checked" : ""}></label>
-    <div class="actions">
-      ${i.due && i.on ? `<button class="btn" id="bDone">✓ ${esc(m.done)}${m.repeat === "ask" ? "" : nd ? ` · prossima ${esc(itDate(nd))}` : ""}</button>` : ""}
-      ${i.due && i.on ? `<button class="btn sec" id="bCal">📅 Metti nel Calendario</button>` : ""}
-      <button class="btn sec" id="bSave">Salva</button>
-      ${custom ? `<button class="btn danger" id="bDel">Elimina questa scadenza</button>` : ""}
-      <button class="btn ghost" id="bClose">Chiudi</button>
-    </div>`);
-
-  const read = () => {
-    i.due = $("fDue").value; i.note = $("fNote").value.trim(); i.on = $("fOn").checked;
-    if(custom){ i.name = $("fName").value.trim() || "Scadenza"; i.repeat = $("fRep").value; }
-  };
-  $("bSave").onclick = () => { read(); save(); render(); closeSheet(); toast("Salvato. Ricordati di rimetterla nel Calendario."); };
-  $("bClose").onclick = closeSheet;
-  if($("bDel")) $("bDel").onclick = () => { S.items = S.items.filter(x => x.id !== id); save(); render(); closeSheet(); };
-  if($("bCal")) $("bCal").onclick = () => { read(); save(); render(); addToCalendar([i]); };
-  if($("bDone")) $("bDone").onclick = () => {
-    read();
-    if(m.repeat === "ask"){ askNewDate(i); return; }
-    i.last = iso(today());
-    const n = nextDue(i);
-    if(n){ i.due = n; save(); render(); doneSheet(i); }
-    else { i.due = ""; i.on = custom ? false : i.on; save(); render(); closeSheet(); toast("Segnato come fatto 👍"); }
-  };
-}
-function askNewDate(i){
-  const m = meta(i);
-  openSheet(`<h2>${esc(m.icon)} ${esc(m.name)} rinnovata 🎉</h2>
-    <div class="tip">Scrivi la nuova data di scadenza che trovi sul documento nuovo.</div>
-    <label for="nDue">Nuova scadenza</label><input type="date" id="nDue">
-    <div class="actions"><button class="btn" id="nOk">Salva</button><button class="btn ghost" id="nNo">Annulla</button></div>`);
-  $("nNo").onclick = closeSheet;
-  $("nOk").onclick = () => {
-    const v = $("nDue").value; if(!v){ $("nDue").focus(); return; }
-    i.last = iso(today()); i.due = v; save(); render(); doneSheet(i);
-  };
-}
-function doneSheet(i){
-  const m = meta(i);
-  openSheet(`<h2>Fatto 👍</h2>
-    <div class="tip">${esc(m.name)}: la prossima scadenza è il <b>${esc(itDate(i.due))}</b>.<br><br>Mettila subito nel Calendario, così ti arriva l'avviso.</div>
-    <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn ghost" id="dNo">Dopo</button></div>`);
-  $("dCal").onclick = () => { addToCalendar([i]); closeSheet(); };
-  $("dNo").onclick = closeSheet;
-}
-
-function editCar(){
-  openSheet(`<h2>🚗 La tua auto</h2>
-    <label for="cName">Nome (es. Panda, Golf…)</label><input id="cName" value="${esc(S.car.name)}" maxlength="30">
-    <label for="cPlate">Targa</label><input id="cPlate" value="${esc(S.car.plate)}" maxlength="10" autocapitalize="characters">
-    <div class="actions"><button class="btn" id="cOk">Salva</button><button class="btn ghost" id="cNo">Chiudi</button></div>`);
-  $("cNo").onclick = closeSheet;
-  $("cOk").onclick = () => { S.car = {name:$("cName").value.trim(), plate:$("cPlate").value.trim()}; save(); render(); closeSheet(); };
-}
-function addCustom(){
-  const id = "x" + Date.now().toString(36);
-  S.items.push({id, name:"", icon:"📌", repeat:"1y", on:true, due:"", note:"", last:""});
-  edit(id);
-  $("fName").placeholder = "es. Telepass, permesso ZTL, lavaggio…";
-  $("fName").focus();
-  // se si chiude senza nome, la voce vuota sparisce
-  const clean = () => { S.items = S.items.filter(x => x.id !== id || x.name || x.due); save(); render(); };
-  $("bClose").addEventListener("click", clean);
-}
-
-/* ---------- calendario (.ics) ---------- */
-const icsEsc = s => String(s).replace(/\\/g,"\\\\").replace(/;/g,"\\;").replace(/,/g,"\\,").replace(/\r?\n/g,"\\n");
-function fold(line){
-  const out = []; let cur = "", n = 0;
-  for(const ch of line){
-    const b = new TextEncoder().encode(ch).length;
-    if(n + b > (out.length ? 74 : 75)){ out.push(cur); cur = ""; n = 0; }
-    cur += ch; n += b;
-  }
-  out.push(cur); return out.join("\r\n ");
-}
-// avviso alle 9 di mattina, "d" giorni prima
-const trigger = d => d === 0 ? "PT9H" : d === 1 ? "-PT15H" : `-P${d-1}DT15H`;
-function buildIcs(items){
-  const stamp = new Date().toISOString().replace(/[-:]/g,"").replace(/\.\d+Z$/,"Z");
-  const car = S.car.name || S.car.plate ? ` (${[S.car.name, S.car.plate.toUpperCase()].filter(Boolean).join(" ")})` : "";
-  const L = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Vehicle//IT","CALSCALE:GREGORIAN","METHOD:PUBLISH"];
-  for(const i of items){
-    const m = meta(i), day = i.due.replace(/-/g,""), d = parse(i.due);
-    const end = iso(new Date(d.getFullYear(), d.getMonth(), d.getDate()+1)).replace(/-/g,"");
-    const title = `${m.icon} Scadenza ${m.name}${car}`;
-    const desc = [i.note, m.tip, "Quando hai fatto, segnalo nell'app: " + APP_URL].filter(Boolean).join("\n\n");
-    L.push("BEGIN:VEVENT", `UID:${i.id}-${day}@scadenze-auto`, `DTSTAMP:${stamp}`,
-      `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${end}`,
-      `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(desc)}`, `URL:${APP_URL}`, "TRANSP:TRANSPARENT");
-    for(const a of m.alarms){
-      const what = a === 0 ? `Oggi: ${m.name}` : `${m.name} scade tra ${a} giorni`;
-      L.push("BEGIN:VALARM","ACTION:DISPLAY",`DESCRIPTION:${icsEsc(what)}`,`TRIGGER:${trigger(a)}`,"END:VALARM");
-    }
-    L.push("END:VEVENT");
-  }
-  L.push("END:VCALENDAR");
-  return L.map(fold).join("\r\n") + "\r\n";
-}
-const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-function addToCalendar(items){
-  items = items.filter(i => i.on && i.due && daysTo(i.due) >= -15);
-  if(!items.length){ toast("Non ci sono date da mettere nel Calendario."); return; }
-  const text = buildIcs(items);
-  const name = items.length === 1 ? `scadenza-${items[0].id}.ics` : "scadenze-auto.ics";
-  if(isIOS){
-    // su iPhone il link al file .ics apre "Aggiungi al calendario"
-    location.href = "data:text/calendar;charset=utf-8," + encodeURIComponent(text);
-  }else{
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([text], {type:"text/calendar"}));
-    a.download = name; document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    toast("File scaricato: aprilo per aggiungerlo al Calendario.");
-  }
-}
-
-/* ---------- copia dei dati ---------- */
-$("expBtn").onclick = async () => {
-  toast("Preparo la copia…");
-  let docs = [];
-  try{ docs = typeof docsForBackup === "function" ? await docsForBackup() : []; }catch(e){}
-  const text = JSON.stringify({...S, docs}), file = new File([text], `vehicle-copia-${iso(today())}.json`, {type:"application/json"});
-  if(navigator.canShare && navigator.canShare({files:[file]})){
-    try{ await navigator.share({files:[file], title:"Copia Vehicle"}); }catch(e){}
-    return;
-  }
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(file); a.download = file.name; a.click();
-};
-$("impBtn").onclick = () => $("impFile").click();
-$("impFile").onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ""; if(!f) return;
-  try{
-    const s = JSON.parse(await f.text());
-    if(!s || !Array.isArray(s.items)) throw 0;
-    const keepDocs = s.docs;
-    s.items = s.items.filter(i => i && typeof i.id === "string").map(i => ({
-      id:i.id.slice(0,40), name:String(i.name || "").slice(0,40), icon:"📌", repeat:["1y","2y","none"].includes(i.repeat) ? i.repeat : "1y",
-      on:i.on !== false, due:/^\d{4}-\d{2}-\d{2}$/.test(i.due) ? i.due : "", note:String(i.note || "").slice(0,400),
-      last:/^\d{4}-\d{2}-\d{2}$/.test(i.last) ? i.last : ""}));
-    s.docs = keepDocs;
-    s.car = {name:String(s.car?.name || "").slice(0,30), plate:String(s.car?.plate || "").slice(0,10)};
-    const docs = s.docs; delete s.docs;
-    S = fix(s); save(); render();
-    const n = typeof docsFromBackup === "function" ? await docsFromBackup(docs) : 0;
-    toast("Dati ripristinati ✓" + (n ? ` (${n} documenti)` : ""));
-  }catch(err){ toast("Questo file non è una copia di Vehicle."); }
-};
-
-/* ---------- avvio ---------- */
-let tt;
-function toast(msg){ const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(tt); tt = setTimeout(() => t.style.display = "none", 3200); }
-$("list").addEventListener("click", e => { const b = e.target.closest(".item"); if(b) edit(b.dataset.id); });
-$("carBtn").onclick = editCar;
-$("addBtn").onclick = addCustom;
-$("calAll").onclick = () => addToCalendar(S.items);
-render();
-document.addEventListener("visibilitychange", () => { if(!document.hidden) render(); });
-if("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
-</script>
+<script src="app.js"></script>
 <script src="scan.js"></script>
 <script src="docs.js"></script>
 </body>

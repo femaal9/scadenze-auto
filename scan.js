@@ -1,7 +1,7 @@
 "use strict";
 // Lettura dei documenti (polizza, libretto, patente, ricevuta del bollo) direttamente sul telefono.
 // Il file non lascia il dispositivo: da internet si scaricano solo i programmi di lettura (pdf.js e Tesseract).
-const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
+const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/";
 const TESS = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 
 const DOC_TYPES = {
@@ -30,63 +30,107 @@ function paymentDate(text, ds){
 }
 
 /* ---------- caricamento librerie ---------- */
+// pdf.js "legacy": funziona anche su iPhone con iOS 16.4–17.3
+const TESS_SRI = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
 let pdfLib, tessLoaded;
 async function getPdf(){
   if(!pdfLib){
-    pdfLib = await import(PDFJS + "pdf.min.mjs");
+    try{ pdfLib = await import(PDFJS + "pdf.min.mjs"); }
+    catch(e){ throw new Error("net"); }
     pdfLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.mjs";
+    // tiene in memoria anche il "motore" del lettore, così i PDF si aprono pure senza rete
+    if(window.caches) caches.open("vehicle-lib-v1").then(c => c.match(PDFJS + "pdf.worker.min.mjs").then(h => h || c.add(PDFJS + "pdf.worker.min.mjs"))).catch(() => {});
   }
   return pdfLib;
 }
 function getTess(){
   return tessLoaded ||= new Promise((ok, ko) => {
     const s = document.createElement("script");
-    s.src = TESS; s.onload = () => ok(window.Tesseract); s.onerror = () => { tessLoaded = null; ko(new Error("net")); };
+    s.src = TESS; s.integrity = TESS_SRI; s.crossOrigin = "anonymous";
+    s.onload = () => ok(window.Tesseract); s.onerror = () => { tessLoaded = null; s.remove(); ko(new Error("net")); };
     document.head.append(s);
   });
 }
 
 /* ---------- da file a testo ---------- */
-async function imageToCanvas(src){
-  const bmp = await createImageBitmap(src);
-  const k = Math.min(1, 2200 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement("canvas");
-  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  const g = c.getContext("2d");
-  g.filter = "grayscale(1) contrast(1.35)";
-  g.drawImage(bmp, 0, 0, c.width, c.height);
+// passa da <img>: rispetta la rotazione delle foto dell'iPhone e legge anche le HEIC
+function loadImage(file){
+  return new Promise((ok, ko) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); ko(new Error("img")); };
+    img.src = url;
+  });
+}
+// bianco e nero con un po' di contrasto: la lettura viene meglio (fatto a mano, l'iPhone non supporta ctx.filter)
+function boost(c){
+  const g = c.getContext("2d", {willReadFrequently:true}), im = g.getImageData(0, 0, c.width, c.height), p = im.data;
+  for(let i = 0; i < p.length; i += 4){
+    let y = 0.299 * p[i] + 0.587 * p[i+1] + 0.114 * p[i+2];
+    y = (y - 128) * 1.35 + 128;
+    p[i] = p[i+1] = p[i+2] = y < 0 ? 0 : y > 255 ? 255 : y;
+  }
+  g.putImageData(im, 0, 0);
   return c;
 }
-async function ocr(canvas, progress, base, span){
-  const T = await getTess();
-  const r = await T.recognize(canvas, "ita", {logger: m => { if(m.status === "recognizing text") progress(base + span * m.progress); }});
-  return r.data.text || "";
+async function imageToCanvas(file){
+  const img = await loadImage(file);
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const k = Math.min(1, 2200 / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return boost(c);
 }
+// un solo "lettore" per tutto il documento, chiuso alla fine
+async function withOcr(fn){
+  const T = await getTess();
+  let worker;
+  try{ worker = await T.createWorker("ita"); }
+  catch(e){ throw new Error("net"); }
+  try{ return await fn(worker); }
+  finally{ worker.terminate().catch(() => {}); }
+}
+async function ocr(worker, canvas, progress, base, span){
+  const timer = setInterval(() => progress(base + span * 0.5), 1500); // la versione 5 non dà l'avanzamento della singola pagina
+  try{ const r = await worker.recognize(canvas); return r.data.text || ""; }
+  finally{ clearInterval(timer); progress(base + span); c0(canvas); }
+}
+const c0 = c => { c.width = c.height = 0; };
 async function fileToText(file, progress){
-  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  if(file.size > 60e6) throw new Error("big");
+  const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  const isPdf = String.fromCharCode(...head) === "%PDF-" || file.type === "application/pdf";
   if(isPdf){
     const lib = await getPdf();
-    const doc = await lib.getDocument({data: new Uint8Array(await file.arrayBuffer())}).promise;
-    const pages = Math.min(doc.numPages, 6);
-    let text = "";
-    for(let p = 1; p <= pages; p++){
-      const tc = await (await doc.getPage(p)).getTextContent();
-      text += tc.items.map(i => i.str + (i.hasEOL ? "\n" : " ")).join("") + "\n";
-      progress(0.3 * p / pages);
-    }
-    if(text.replace(/\s/g, "").length > 80) return text;
-    // PDF fatto di scansioni: si leggono le immagini delle pagine
-    text = "";
-    const n = Math.min(doc.numPages, 3);
-    for(let p = 1; p <= n; p++){
-      const page = await doc.getPage(p), vp = page.getViewport({scale: 2});
-      const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
-      await page.render({canvasContext: c.getContext("2d"), viewport: vp}).promise;
-      text += await ocr(c, progress, 0.3 + 0.7 * (p - 1) / n, 0.7 / n) + "\n";
-    }
-    return text;
+    const doc = await lib.getDocument({data: new Uint8Array(await file.arrayBuffer()), isEvalSupported:false, enableXfa:false}).promise;
+    try{
+      const pages = Math.min(doc.numPages, 6);
+      let text = "";
+      for(let p = 1; p <= pages; p++){
+        const tc = await (await doc.getPage(p)).getTextContent();
+        text += tc.items.map(i => i.str + (i.hasEOL ? "\n" : " ")).join("") + "\n";
+        progress(0.3 * p / pages);
+      }
+      if(text.replace(/\s/g, "").length > 80) return text;
+      // PDF fatto di scansioni: si leggono le immagini delle pagine
+      const n = Math.min(doc.numPages, 3);
+      return await withOcr(async w => {
+        let t = "";
+        for(let p = 1; p <= n; p++){
+          const page = await doc.getPage(p), base = page.getViewport({scale:1});
+          const vp = page.getViewport({scale: Math.min(2, 2400 / Math.max(base.width, base.height))});
+          const c = document.createElement("canvas"); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+          await page.render({canvasContext: c.getContext("2d"), viewport: vp}).promise;
+          t += await ocr(w, boost(c), progress, 0.3 + 0.7 * (p - 1) / n, 0.7 / n) + "\n";
+        }
+        return t;
+      });
+    }finally{ doc.destroy(); }
   }
-  return ocr(await imageToCanvas(file), progress, 0.05, 0.95);
+  progress(0.05);
+  const c = await imageToCanvas(file);
+  return withOcr(w => ocr(w, c, progress, 0.1, 0.9));
 }
 
 /* ---------- date nel testo ---------- */
@@ -158,12 +202,15 @@ const ANALYZE = {
     const best = cand[0];
     const paid = /quietanza|pagat|ricevuta/.test(text.toLowerCase()) ? paymentDate(text, ds) : null;
     return [{id:"assicurazione", due:best.d.iso, sure: best.s >= 3, paid,
-      why: (paid ? `Pagata il ${itDate(paid)}. ` : "") + (best.s >= 3 ? "Data di scadenza trovata nella polizza." : "Non ho trovato la scritta \"scadenza\": è la data più probabile, controllala.")}];
+      why: (paid ? `Pagata ${ilData(paid)}. ` : "") + (best.s >= 3 ? "Data di scadenza trovata nella polizza." : "Non ho trovato la scritta \"scadenza\": è la data più probabile, controllala.")}];
   },
   libretto(text, ds){
     const out = [], full = fullOnly(ds).filter(d => d.y >= 1970 && daysTo(d.iso) <= 0);
     if(!full.length) return out;
-    const imm = full.find(d => /immatricol|\(\s*b\s*\)|(^|[\s\n])b[\s.:)]*$/.test(before(text, d, 30))) || [...full].sort((a, b) => a.iso.localeCompare(b.iso))[0];
+    const notI = full.filter(d => !/(^|[\s(])i[\s.:)]*$/.test(before(text, d, 8)));
+    const imm = notI.find(d => /prima immatricol|\(\s*b\s*\)|(^|[\s\n])b[\s.:)]*$/.test(before(text, d, 30)))
+      || notI.find(d => /immatricol/.test(before(text, d, 30)))
+      || [...(notI.length ? notI : full)].sort((a, b) => a.iso.localeCompare(b.iso))[0];
     const revs = full.filter(d => /revision|esito|regolare|controllo/.test(before(text, d, 80)) && d.iso > imm.iso).sort((a, b) => b.iso.localeCompare(a.iso));
     let rev, why, sure = revs.length > 0;
     if(revs.length){
@@ -177,8 +224,8 @@ const ANALYZE = {
     }else{
       const first = eomIso(imm.y + 4, imm.m);
       rev = nextFuture(first, 2, true);
-      why = daysTo(first) >= 0 ? `Immatricolata il ${itDate(imm.iso)}: la prima revisione si fa dopo 4 anni.`
-        : `Immatricolata il ${itDate(imm.iso)}. Non ho trovato il timbro dell'ultima revisione: ho contato 4 anni + 2 alla volta. Controlla sul libretto o sul Portale dell'Automobilista.`;
+      why = daysTo(first) >= 0 ? `Immatricolata ${ilData(imm.iso)}: la prima revisione si fa dopo 4 anni.`
+        : `Immatricolata ${ilData(imm.iso)}. Non ho trovato il timbro dell'ultima revisione: ho contato 4 anni + 2 alla volta. Controlla sul libretto o sul Portale dell'Automobilista.`;
     }
     out.push({id:"revisione", due:rev, sure, why});
     // il bollo di solito si paga entro la fine del mese di immatricolazione, ogni anno
@@ -193,13 +240,16 @@ const ANALYZE = {
     if(!full.length) return [];
     const tagged = full.find(d => /4\s?b[\s.:)]*$/.test(before(text, d, 12)));
     const d = tagged || [...full].sort((a, b) => b.iso.localeCompare(a.iso))[0];
-    return [{id:"patente", due:d.iso, sure: !!tagged || daysTo(d.iso) > 0,
+    const birth = full.find(x => /(^|[\s\n])3[\s.:)]*$/.test(before(text, x, 8))) || [...full].sort((a, b) => a.iso.localeCompare(b.iso))[0];
+    const sameDay = birth && birth !== d && birth.m === d.m && birth.d === d.d;
+    return [{id:"patente", due:d.iso, sure: (!!tagged || daysTo(d.iso) > 0) && (sameDay || !!tagged),
       why: tagged ? "Data letta nel campo 4b (scadenza)." : "È la data più lontana sulla patente, di solito è la scadenza (campo 4b)."}];
   },
   bollo(text, ds){
     const t = text.toLowerCase();
     const paid = paymentDate(text, ds);
-    const mm = t.match(/(?:mesi\s*(?:di\s*)?validit[aà]|validit[aà]\s*(?:in\s*)?mesi|n\.?\s*mesi|mesi\s*pagati)\D{0,6}(\d{1,2})/);
+    const mm = t.match(/(?:mesi\s*(?:di\s*)?validit[aà]|validit[aà]\s*(?:in\s*)?mesi|n\.?\s*mesi|mesi\s*pagati)\D{0,6}(\d{1,2})/)
+      || t.match(/validit[aà]\D{0,4}(\d{1,2})\s*mesi/);
     const months = mm && +mm[1] >= 1 && +mm[1] <= 12 ? +mm[1] : 12;
     // il mese di scadenza: "scadenza 03/2026", "scadenza marzo 2026", "valido fino al 31/03/2027"...
     const cand = ds.filter(d => /scaden|scad\.|validit|fino a|valido/.test(before(text, d, 45)) && d.y >= 2000
@@ -212,66 +262,79 @@ const ANALYZE = {
       // c'è solo la data del pagamento: si suppone 12 mesi da quel mese
       const p = parse(paid);
       return [{id:"bollo", due: eomIso(p.getFullYear() + 1, p.getMonth() + 1), sure:false, paid,
-        why:`Pagato il ${itDate(paid)}. Non ho trovato il mese di scadenza: ho contato un anno dal pagamento, controlla.`}];
+        why:`Pagato ${ilData(paid)}. Non ho trovato il mese di scadenza: ho contato un anno dal pagamento, controlla.`}];
     }
     const {d, end} = cand[0];
     const monthsBetween = (d.y - ref.getFullYear()) * 12 + (d.m - 1 - ref.getMonth());
     // se la scadenza è vicina alla data del pagamento è quella appena pagata: si aggiungono i mesi di validità.
     // se è parecchio dopo, è già la fine del periodo coperto.
     let endY = d.y, endM = d.m;
-    if(!end && monthsBetween < 4){ endM += months; endY += Math.floor((endM - 1) / 12); endM = (endM - 1) % 12 + 1; }
+    if(!end && monthsBetween < Math.max(1, months - 3)){ endM += months; endY += Math.floor((endM - 1) / 12); endM = (endM - 1) % 12 + 1; }
     const due = eomIso(endY, endM + 1);
     const nome = m => new Date(endY, m - 1, 1).toLocaleDateString("it-IT", {month:"long", year:"numeric"});
     return [{id:"bollo", due, sure:true, paid,
-      why:`${paid ? `Pagato il ${itDate(paid)}. ` : ""}Il bollo pagato vale fino a ${nome(endM)}: il prossimo si paga entro la fine del mese dopo.`}];
+      why:`${paid ? `Pagato ${ilData(paid)}. ` : ""}Il bollo pagato vale fino a ${nome(endM)}: il prossimo si paga entro la fine del mese dopo.`}];
   },
   revisione(text, ds){
+    const t = text.toLowerCase();
+    const nextTag = ds.find(d => /prossima revisione|entro (il|la fine)|scadenza/.test(before(text, d, 40)) && daysTo(d.kind === "my" ? d.iso + "-01" : d.iso) > -400);
+    const ripetere = /esito\W{0,12}(da\s*)?(ripetere|sospes)/.test(t);
     const done = fullOnly(ds).filter(d => daysTo(d.iso) <= 1 && daysTo(d.iso) > -1500).sort((a, b) => b.iso.localeCompare(a.iso));
-    const tagged = done.find(d => /revision|esito|data|eseguit|effettuat|controllo/.test(before(text, d, 40)));
-    const l = tagged || done[0];
+    const tagged = done.find(d => d !== nextTag && /revision|esito|eseguit|effettuat|controllo|data (della )?revisione/.test(before(text, d, 40)))
+      || done.find(d => d !== nextTag && /data/.test(before(text, d, 15)));
+    const l = tagged || done.find(d => d !== nextTag);
     if(!l) return [];
-    const ripetere = /ripetere|non regolare|sospes/.test(text.toLowerCase());
-    return [{id:"revisione", due: eomIso(l.y + 2, l.m), sure: !ripetere, paid: l.iso,
-      why: ripetere ? "Attenzione: il documento dice che la revisione va ripetuta. Controlla la data." : `Revisione fatta il ${itDate(l.iso)}: la prossima entro la fine del mese, tra 2 anni.`}];
+    if(ripetere){
+      const m1 = new Date(l.y, l.m, l.d); // un mese dopo
+      return [{id:"revisione", due: iso(m1), sure:false,
+        why:`Attenzione: l'esito è "da ripetere". Hai un mese per rifarla (entro ${itDate(iso(m1))}). Dopo, segna la nuova revisione.`}];
+    }
+    if(nextTag){
+      const due = nextTag.kind === "my" ? eomIso(nextTag.y, nextTag.m) : nextTag.iso;
+      return [{id:"revisione", due, sure:true, paid:l.iso, why:`Revisione fatta ${ilData(l.iso)}. La prossima scadenza è scritta sul certificato.`}];
+    }
+    return [{id:"revisione", due: eomIso(l.y + 2, l.m), sure:true, paid: l.iso,
+      why:`Revisione fatta ${ilData(l.iso)}: la prossima entro la fine del mese, tra 2 anni.`}];
   },
   tagliando(text, ds){
     const p = paymentDate(text, ds) || (fullOnly(ds).filter(d => daysTo(d.iso) <= 1).sort((a, b) => b.iso.localeCompare(a.iso))[0] || {}).iso;
     if(!p) return [];
     const km = (text.match(/km\D{0,5}(\d{1,3}(?:[.\s]?\d{3})+|\d{4,6})/i) || [])[1];
     return [{id:"tagliando", due: addYears(p, 1), sure:false, paid:p, note: km ? `Tagliando a ${km.replace(/\s/g, ".")} km` : "",
-      why:`Tagliando fatto il ${itDate(p)}${km ? ` a ${km} km` : ""}: il prossimo tra un anno (o prima, se arrivi ai km del libretto).`}];
+      why:`Tagliando fatto ${ilData(p)}${km ? ` a ${km} km` : ""}: il prossimo tra un anno (o prima, se arrivi ai km del libretto).`}];
   },
 };
 
 /* ---------- interfaccia ---------- */
 function scanStart(){
   openSheet(`<h2>📷 Leggi un documento</h2>
-    <div class="tip">Carica il PDF della polizza oppure fai una foto al libretto, alla patente o a una ricevuta (bollo, assicurazione, revisione, tagliando). Se è una ricevuta la segno come pagata e calcolo la scadenza dopo; prima di salvare te le faccio controllare.<br><br>
+    <div class="tip">Polizza, libretto, patente o una ricevuta (bollo, assicurazione, revisione, tagliando): trovo le date e, se è una ricevuta, la segno come pagata. Prima di salvare te le faccio controllare.<br><br>
     🔒 Il documento viene letto qui sul telefono e non viene mandato a nessuno.</div>
-    <div class="tip">Per le foto: mettilo su un tavolo con buona luce, inquadra solo il documento, niente riflessi.</div>
+    <div class="tip">Per le foto: documento su un tavolo, buona luce, niente riflessi.</div>
     <div class="actions">
       <button class="btn" id="sPick">Scegli file o fai una foto</button>
-      <button class="btn ghost" id="sNo">Chiudi</button>
     </div>
     <input type="file" id="sFile" accept="image/*,application/pdf,.pdf" hidden>`);
-  $("sNo").onclick = closeSheet;
   $("sPick").onclick = () => $("sFile").click();
   $("sFile").onchange = e => { const f = e.target.files[0]; if(f) scanRun(f); };
 }
 async function scanRun(file){
   openSheet(`<h2>🔎 Sto leggendo…</h2>
-    <div class="tip" id="sMsg">${/pdf/i.test(file.type) ? "Apro il PDF…" : "Leggo la foto: la prima volta ci mette un po' (scarica il lettore, circa 15 MB)."}</div>
+    <div class="tip" id="sMsg">${/pdf/i.test(file.type) ? "Apro il PDF…" : "Leggo la foto: la prima volta ci mette un po' (scarica il lettore, circa 15 MB). Tieni l'app aperta."}</div>
     <div style="height:12px;background:#fff;border-radius:99px;overflow:hidden"><div id="sBar" style="height:100%;width:3%;background:var(--orange);transition:width .3s"></div></div>`);
-  const progress = p => { const b = $("sBar"); if(b) b.style.width = Math.max(3, Math.round(p * 100)) + "%"; };
+  const my = sheetSeq; // se nel frattempo apri altro, il risultato non ti copre la scheda
+  const progress = p => { const b = $("sBar"); if(b && my === sheetSeq) b.style.width = Math.max(3, Math.round(p * 100)) + "%"; };
   let text;
   try{ text = cleanOcr(await fileToText(file, progress)); }
   catch(err){
     console.error(err);
-    openSheet(`<h2>Non riesco a leggerlo 😕</h2><div class="tip">${err && err.message === "net" ? "Per leggere il documento la prima volta serve internet. Riprova quando sei connesso." : "Il file non si apre. Prova con una foto più nitida o con il PDF originale."}</div>
-      <div class="actions"><button class="btn" id="sAgain">Riprova</button><button class="btn ghost" id="sNo">Chiudi</button></div>`);
-    $("sAgain").onclick = scanStart; $("sNo").onclick = closeSheet;
+    if(my !== sheetSeq) return;
+    openSheet(`<h2>Non riesco a leggerlo 😕</h2><div class="tip">${err && err.message === "net" ? "Per leggere il documento la prima volta serve internet. Riprova quando sei connesso." : err && err.message === "big" ? "Il file è troppo grande (massimo 60 MB)." : "Il file non si apre. Prova con una foto più nitida o con il PDF originale."}</div>
+      <div class="actions"><button class="btn" id="sAgain">Riprova</button></div>`);
+    $("sAgain").onclick = scanStart;
     return;
   }
+  if(my !== sheetSeq){ toast("Ho finito di leggere il documento, ma hai chiuso la scheda: ricaricalo quando vuoi."); return; }
   scanResult(text, guessType(text), file);
 }
 function scanResult(text, type, file){
@@ -284,8 +347,8 @@ function scanResult(text, type, file){
     <select id="rType"><option value="">— scegli —</option>${Object.entries(DOC_TYPES).map(([k, v]) => `<option value="${k}"${k === type ? " selected" : ""}>${esc(v.name)}</option>`).join("")}</select>
     ${props.map((p, n) => { const m = meta(S.items.find(i => i.id === p.id) || {id:p.id}); return `
       <div class="tip" style="margin-top:14px">
-        <label class="toggle" style="margin:0 0 8px;padding:0"><span>${esc(m.icon)} ${esc(m.name)}${p.sure ? "" : ' <span class="pill p-warn" style="font-size:11px;padding:3px 8px">da controllare</span>'}</span><input type="checkbox" id="rOn${n}" checked></label>
-        ${p.paid ? `<div class="pill p-ok" style="display:inline-block;margin-bottom:8px">✓ ${esc(m.done || "Fatto")} il ${esc(itDate(p.paid))}</div>` : ""}
+        <label class="toggle" style="margin:0 0 8px;padding:0"><span><span aria-hidden="true">${esc(m.icon)}</span> ${esc(m.name)}${p.sure ? "" : ' <span class="pill p-warn" style="font-size:11px;padding:3px 8px">da controllare</span>'}</span><input type="checkbox" id="rOn${n}" checked></label>
+        ${p.paid ? `<div class="pill p-ok" style="display:inline-block;margin-bottom:8px">✓ ${esc(m.done || "Fatto")} ${esc(ilData(p.paid))}</div>` : ""}
         <div style="font-size:13px;font-weight:600;color:var(--muted);margin-bottom:4px">${p.paid ? "Prossima scadenza" : "Scadenza"}</div>
         <input type="date" id="rDue${n}" value="${esc(p.due)}">
         <div style="font-size:13.5px;color:var(--muted);margin-top:8px">${esc(p.why)}</div>
@@ -297,7 +360,6 @@ function scanResult(text, type, file){
     <div class="actions">
       ${props.length ? `<button class="btn" id="rOk">Salva le scadenze</button>` : file ? `<button class="btn" id="rOnly">Salva solo il documento</button>` : ""}
       <button class="btn sec" id="rAgain">Leggi un altro documento</button>
-      <button class="btn ghost" id="rNo">Chiudi</button>
     </div>`);
   $("rType").onchange = e => scanResult(text, e.target.value, file);
   const keepDoc = async () => {
@@ -305,17 +367,19 @@ function scanResult(text, type, file){
     const when = props.find(p => p.paid)?.paid;
     const kind = type || "altro", y = (when ? parse(when) : today()).getFullYear();
     const label = {assicurazione:"Assicurazione", bollo:"Ricevuta bollo", libretto:"Libretto", patente:"Patente", revisione:"Revisione", tagliando:"Tagliando"}[kind] || "Documento";
-    try{ await docAdd(file, kind, kind === "libretto" || kind === "patente" ? label : `${label} ${y}`); }catch(e){ toast("Non sono riuscito a salvare il documento."); }
+    try{ await docAdd(file, kind, kind === "libretto" || kind === "patente" ? label : `${label} ${y}`); return true; }
+    catch(e){ toast(typeof docErr === "function" ? docErr(e) : "Non sono riuscito a salvare il documento."); return false; }
   };
-  if($("rOnly")) $("rOnly").onclick = async () => { await keepDoc(); closeSheet(); toast("Documento salvato 📁"); };
+  if($("rOnly")) once($("rOnly"), async () => { if(await keepDoc()){ closeSheet(); toast("Documento salvato 📁"); } });
   $("rAgain").onclick = scanStart;
-  $("rNo").onclick = closeSheet;
-  if($("rOk")) $("rOk").onclick = async () => {
+  if($("rOk")) once($("rOk"), async () => {
+    // si leggono i valori prima di qualsiasi attesa: la scheda potrebbe cambiare
+    const vals = props.map((p, n) => ({p, v: $("rDue" + n).value, on: $("rOn" + n).checked}));
+    const savePlate = $("rPlate") && $("rPlate").checked;
     await keepDoc();
     const saved = [];
-    props.forEach((p, n) => {
-      const v = $("rDue" + n).value;
-      if(!$("rOn" + n).checked || !v) return;
+    vals.forEach(({p, v, on}) => {
+      if(!on || !v) return;
       const it = S.items.find(i => i.id === p.id);
       if(it){
         it.due = v; it.on = true;
@@ -324,14 +388,14 @@ function scanResult(text, type, file){
         saved.push(it);
       }
     });
-    if($("rPlate") && $("rPlate").checked) S.car.plate = plate;
+    if(savePlate) S.car.plate = plate;
     save(); render();
     if(!saved.length){ closeSheet(); return; }
-    openSheet(`<h2>Fatto 👍</h2><div class="tip">Ho aggiornato:<br>${saved.map(i => `<b>${esc(meta(i).name)}</b>${i.last === props.find(p => p.id === i.id)?.paid && i.last ? ` — ${esc(meta(i).done.toLowerCase())} il ${esc(itDate(i.last))}` : ""}, prossima scadenza ${esc(itDate(i.due))}`).join("<br>")}.<br><br>Mettile nel Calendario così ti arrivano gli avvisi.</div>
+    openSheet(`<h2>Fatto 👍</h2><div class="tip">Ho aggiornato:<br>${saved.map(i => `<b>${esc(meta(i).name)}</b>${i.last === props.find(p => p.id === i.id)?.paid && i.last ? ` — ${esc(meta(i).done.toLowerCase())} ${esc(ilData(i.last))}` : ""}, prossima scadenza ${esc(itDate(i.due))}`).join("<br>")}.<br><br>Mettile nel Calendario così ti arrivano gli avvisi.</div>
       <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn sec" id="dMore">Leggi un altro documento</button><button class="btn ghost" id="dNo">Dopo</button></div>`);
-    $("dCal").onclick = () => { addToCalendar(saved); closeSheet(); };
+    $("dCal").onclick = () => addToCalendar(saved);
     $("dMore").onclick = scanStart;
     $("dNo").onclick = closeSheet;
-  };
+  });
 }
 $("scanBtn").onclick = scanStart;

@@ -1,0 +1,469 @@
+"use strict";
+const KEY = "scadenzeauto.v1";
+const APP_URL = "https://femaal9.github.io/scadenze-auto/";
+
+/* ---------- regole delle scadenze ---------- */
+// repeat: "1y" | "2y" | "season" (date fisse ogni anno) | "ask" (chiede la nuova data) | "none"
+// eom: la scadenza vale fino a fine mese
+// fromDone: la prossima si conta dal giorno in cui l'hai fatta (revisione, tagliando), non dalla vecchia scadenza
+// alarms: giorni prima della scadenza in cui suona l'avviso (massimo 2: l'iPhone ne mostra 2)
+const PRESETS = [
+  {id:"assicurazione", name:"Assicurazione RC", icon:"🛡️", color:"#E3EEFF", repeat:"1y", alarms:[20,3],
+   tip:"La data è sul contratto o nell'app della compagnia. La polizza non si rinnova da sola: dopo la scadenza sei coperto ancora 15 giorni, poi l'auto non può circolare. Un mese prima è il momento giusto per confrontare i preventivi.",
+   done:"Rinnovata"},
+  {id:"bollo", name:"Bollo auto", icon:"🧾", color:"#FFF0CC", repeat:"1y", eom:true, alarms:[15,2],
+   tip:"Il bollo si paga entro l'ultimo giorno del mese dopo quello di scadenza (es. scade a marzo → paghi entro il 30 aprile; se è festivo, il primo giorno feriale dopo). Inserisci qui la data entro cui pagare. Alcune regioni hanno regole diverse: controlla l'ultima ricevuta. Lo paghi con PagoPA, in tabaccheria, alle Poste o dall'app della banca.",
+   done:"Pagato"},
+  {id:"revisione", name:"Revisione", icon:"🔧", color:"#DDF3E2", repeat:"2y", eom:true, fromDone:true, alarms:[30,5],
+   tip:"La prima revisione va fatta 4 anni dopo l'immatricolazione, entro la fine di quel mese; poi ogni 2 anni, entro la fine del mese in cui hai fatto l'ultima. Non c'è tolleranza. Con esito \"ripetere\" hai un mese per rifarla. La data la trovi sul certificato di revisione o sul Portale dell'Automobilista.",
+   done:"Fatta"},
+  {id:"tagliando", name:"Tagliando", icon:"🛢️", color:"#FDE3E3", repeat:"1y", fromDone:true, alarms:[20,1],
+   tip:"Di solito una volta all'anno oppure ogni 15.000–30.000 km (guarda il libretto di manutenzione). Scrivi nelle note i km dell'ultimo tagliando.",
+   done:"Fatto"},
+  {id:"invernali", name:"Gomme invernali", icon:"❄️", color:"#E6F6FB", repeat:"season", md:"11-15", alarms:[25,3],
+   tip:"Dal 15 novembre al 15 aprile su molte strade servono gomme invernali o catene a bordo. Puoi montarle dal 15 ottobre. Le date possono cambiare per ordinanza locale (alcune strade di montagna partono prima). Se hai gomme 4 stagioni spegni questo promemoria.",
+   done:"Montate"},
+  {id:"estive", name:"Gomme estive", icon:"☀️", color:"#FFF3DD", repeat:"season", md:"05-15", alarms:[25,3],
+   tip:"Le gomme invernali con codice di velocità più basso di quello del libretto vanno tolte entro il 15 maggio (le puoi cambiare dal 15 aprile). Se hai gomme 4 stagioni spegni questo promemoria.",
+   done:"Montate"},
+  {id:"patente", name:"Patente", icon:"🪪", color:"#EFE7FF", repeat:"ask", alarms:[90,30],
+   tip:"La scadenza è sul fronte della patente (campo 4b) e cade nel giorno del tuo compleanno. Dura 10 anni se la rinnovi prima dei 50 anni, 5 anni tra i 50 e i 70, 3 anni tra i 70 e gli 80, 2 anni dopo gli 80. Non c'è tolleranza: prenota la visita medica 2–3 mesi prima.",
+   done:"Rinnovata"},
+];
+
+/* ---------- date ---------- */
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const pad = n => String(n).padStart(2,"0");
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const parse = s => { const [y,m,d] = s.split("-").map(Number); return new Date(y, m-1, d); };
+const today = () => { const t = new Date(); return new Date(t.getFullYear(), t.getMonth(), t.getDate()); };
+const daysTo = s => Math.round((parse(s) - today()) / 864e5);
+const itDate = s => parse(s).toLocaleDateString("it-IT", {day:"numeric", month:"long", year:"numeric"});
+// "il 5 marzo", ma "l'8 marzo" e "l'11 marzo"
+const ilData = s => { const t = itDate(s); return /^(8|11) /.test(t) ? "l'" + t : "il " + t; };
+const endOfMonth = d => new Date(d.getFullYear(), d.getMonth()+1, 0);
+function addYears(s, n, eom){
+  const d = parse(s), y = d.getFullYear()+n, m = d.getMonth();
+  let r = new Date(y, m, Math.min(d.getDate(), new Date(y, m+1, 0).getDate()));
+  if(eom) r = endOfMonth(r);
+  return iso(r);
+}
+function nextSeason(md, after){ // prossima data fissa (MM-GG) dopo "after"
+  const a = after ? parse(after) : today();
+  let d = new Date(a.getFullYear(), Number(md.slice(0,2))-1, Number(md.slice(3)));
+  if(after ? d <= a : d < a) d.setFullYear(d.getFullYear()+1);
+  return iso(d);
+}
+
+/* ---------- dati ---------- */
+const cleanId = s => String(s ?? "").replace(/[^a-z0-9_-]/gi, "").slice(0, 40);
+function blank(){
+  return {car:{name:"", plate:""}, items: PRESETS.map(p => ({
+    id:p.id, on:true, due: p.repeat === "season" ? nextSeason(p.md) : "", note:"", last:"", cal:""
+  }))};
+}
+// rende sicuri i dati letti (anche da versioni vecchie o da una copia): una voce rovinata non deve cancellare le altre
+function fix(s){
+  const c = s.car && typeof s.car === "object" ? s.car : {};
+  const seen = new Set(), items = [];
+  for(const i of Array.isArray(s.items) ? s.items : []){
+    if(!i || typeof i !== "object") continue;
+    const id = cleanId(i.id);
+    if(!id || seen.has(id)) continue;
+    seen.add(id);
+    const it = {id, on: i.on !== false, due: DATE_RE.test(i.due) ? i.due : "", note: String(i.note ?? "").slice(0, 400),
+      last: DATE_RE.test(i.last) ? i.last : "", cal: DATE_RE.test(i.cal) ? i.cal : ""};
+    if(!PRESETS.some(p => p.id === id)){
+      it.name = String(i.name ?? "").slice(0, 40);
+      it.repeat = ["1y","2y","none"].includes(i.repeat) ? i.repeat : "1y";
+    }
+    items.push(it);
+  }
+  for(const p of PRESETS) if(!seen.has(p.id)) items.push({id:p.id, on:true, due: p.repeat === "season" ? nextSeason(p.md) : "", note:"", last:"", cal:""});
+  return {car:{name:String(c.name ?? "").slice(0, 30), plate:String(c.plate ?? "").slice(0, 10)}, items,
+    calHelp: !!s.calHelp, hint: !!s.hint};
+}
+function load(){
+  const raw = localStorage.getItem(KEY);
+  if(!raw) return blank();
+  try{
+    const s = JSON.parse(raw);
+    if(s && Array.isArray(s.items)) return fix(s);
+  }catch(e){}
+  // dati illeggibili: si tiene una copia invece di cancellarli
+  try{ localStorage.setItem(KEY + ".corrupt", raw); }catch(e){}
+  return blank();
+}
+let S = load();
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch(e){ toast("Non riesco a salvare: la memoria del telefono è piena."); }
+}
+const preset = id => PRESETS.find(p => p.id === id);
+const meta = i => preset(i.id) || {name:i.name || "Nuova scadenza", icon:"📌", color:"#EEF0F4", repeat:i.repeat || "none", alarms:[14,1], done:"Fatto",
+  tip:"Una scadenza tua: scegli la data e ogni quanto si ripete."};
+
+/* ---------- vista ---------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+
+function status(i){
+  if(!i.on) return {cls:"p-none", txt:"Spento"};
+  if(!i.due) return {cls:"p-none", txt:"Metti la data"};
+  const n = daysTo(i.due);
+  if(n < 0) return {cls:"p-bad", txt: n === -1 ? "Scaduta ieri" : `Scaduta da ${-n} gg`};
+  if(n === 0) return {cls:"p-bad", txt:"Oggi!"};
+  if(n <= 7) return {cls:"p-bad", txt: n === 1 ? "Domani" : `Tra ${n} gg`};
+  if(n <= 30) return {cls:"p-warn", txt:`Tra ${n} gg`};
+  if(n <= 60) return {cls:"p-ok", txt:`Tra ${n} gg`};
+  const mesi = Math.round(n/30.4);
+  if(mesi < 12) return {cls:"p-ok", txt:`Tra ${mesi} mesi`};
+  const anni = Math.round(n/365*10)/10;
+  return {cls:"p-ok", txt: anni < 1.05 ? "Tra 1 anno" : `Tra ${String(Math.round(anni*2)/2).replace(".",",")} anni`};
+}
+// dopo il primo uso del Calendario, segnala le voci la cui data non è ancora lì
+const calState = i => !S.calHelp || !i.on || !i.due || daysTo(i.due) < -15 ? "" : i.cal === i.due ? "ok" : "todo";
+function sorted(){
+  return [...S.items].sort((a,b) => {
+    if(a.on !== b.on) return a.on ? -1 : 1;
+    if(!a.due !== !b.due) return a.due ? -1 : 1;
+    return (a.due || "").localeCompare(b.due || "");
+  });
+}
+function render(){
+  const c = S.car;
+  $("carBtn").innerHTML = c.name || c.plate ? `<b>${esc(c.name || "La mia auto")}</b>${c.plate ? " · " + esc(c.plate.toUpperCase()) : ""} <span aria-hidden="true">✎</span>` : "Tocca per dare un nome alla tua auto <span aria-hidden=\"true\">✎</span>";
+
+  const on = S.items.filter(i => i.on);
+  const real = on.filter(i => meta(i).repeat !== "season"); // le gomme hanno già la data: non contano per capire se è il primo avvio
+  const missing = real.filter(i => !i.due);
+  const dated = on.filter(i => i.due).sort((a,b) => a.due.localeCompare(b.due));
+  const late = dated.filter(i => daysTo(i.due) < 0);
+  const hero = $("hero");
+  const manca = missing.length === 1 ? "manca 1 data da inserire" : `mancano ${missing.length} date da inserire`;
+  if(late.length){
+    hero.className = "hero bad";
+    hero.innerHTML = `<small>Attenzione</small><div class="big">${late.length === 1 ? "Scadenza passata: " + esc(meta(late[0]).name) : late.length + " scadenze passate"}</div><small>Sistemala, poi apri la voce e tocca "${esc(meta(late[0]).done)}".</small>`;
+  }else if(real.length && missing.length === real.length){
+    hero.className = "hero start";
+    hero.innerHTML = `<small>Benvenuto 👋</small><div class="big">Iniziamo dalle date</div><small>Carica la polizza o fai una foto al libretto: le date le trovo io. Oppure tocca una voce qui sotto e scrivila.</small>`;
+  }else if(dated.length){
+    const n = dated[0], d = daysTo(n.due);
+    hero.className = "hero " + (d <= 7 ? "bad" : d <= 30 ? "warn" : "ok");
+    hero.innerHTML = `<small>Prossima scadenza</small><div class="big">${esc(meta(n).name)} · ${d === 0 ? "oggi" : d === 1 ? "domani" : "tra " + d + " giorni"}</div><small>${esc(itDate(n.due))}${missing.length ? " · " + manca : ""}</small>`;
+  }else{
+    hero.className = "hero start";
+    hero.innerHTML = `<small>Vehicle</small><div class="big">Nessuna scadenza attiva</div><small>Accendi le voci che ti servono qui sotto.</small>`;
+  }
+  $("list").innerHTML = sorted().map(i => {
+    const m = meta(i), st = status(i), cs = calState(i);
+    return `<button class="item${i.on ? "" : " off"}" data-id="${esc(i.id)}">
+      <span class="ic" style="background:${esc(m.color)}" aria-hidden="true">${esc(m.icon)}</span>
+      <span class="txt"><span class="t">${esc(m.name)}</span><br><span class="d">${i.due && i.on ? esc(itDate(i.due)) : i.on ? "Data non inserita" : "Promemoria spento"}</span>${i.last && i.on ? `<br><span class="d paid">✓ ${esc(m.done.toLowerCase())} ${esc(ilData(i.last))}</span>` : ""}${cs === "todo" ? `<br><span class="d caltodo">📅 manca nel Calendario</span>` : ""}</span>
+      <span class="pill ${st.cls}">${esc(st.txt)}</span></button>`;
+  }).join("");
+  const todo = S.items.filter(i => calState(i) === "todo").length;
+  $("calAll").disabled = !dated.length;
+  $("calAll").textContent = todo ? `📅 Metti nel Calendario (${todo} da aggiornare)` : "📅 Rimetti tutte le scadenze nel Calendario";
+  $("calAll").className = todo ? "btn" : "btn sec";
+  $("hint").hidden = !(isIOS && !standalone && !S.hint);
+}
+
+/* ---------- schede (finestre dal basso) ---------- */
+let sheetSeq = 0, lastFocus = null, draftId = null;
+function dropDraft(){
+  if(!draftId) return;
+  const d = S.items.find(x => x.id === draftId);
+  if(d && !d.name && !d.due){ S.items = S.items.filter(x => x !== d); save(); render(); }
+  draftId = null;
+}
+function openSheet(html, keepDraft){
+  sheetSeq++;
+  if(!keepDraft) dropDraft();
+  if(!$("back").classList.contains("open")) lastFocus = document.activeElement;
+  const sh = $("sheet");
+  sh.innerHTML = `<div class="grab" aria-hidden="true"></div><button class="x" id="sheetX" aria-label="Chiudi">✕</button>` + html;
+  const h = sh.querySelector("h2"); if(h) h.id = "sheetT";
+  $("back").classList.add("open");
+  document.body.classList.add("lock");
+  sh.scrollTop = 0;
+  $("sheetX").onclick = closeSheet;
+  sh.focus({preventScroll:true});
+}
+function closeSheet(){
+  sheetSeq++;
+  dropDraft();
+  $("back").classList.remove("open");
+  $("back").style.zIndex = "";
+  if(!$("viewer").classList.contains("open")) document.body.classList.remove("lock");
+  if(lastFocus && lastFocus.focus) lastFocus.focus({preventScroll:true});
+}
+$("back").addEventListener("click", e => { if(e.target.id === "back") closeSheet(); });
+document.addEventListener("keydown", e => {
+  if(e.key === "Escape"){
+    if($("back").classList.contains("open")) closeSheet();
+    else if($("viewer").classList.contains("open") && typeof docClose === "function") docClose();
+  }
+  // tiene il focus dentro la scheda aperta
+  if(e.key === "Tab" && $("back").classList.contains("open")){
+    const f = [...$("sheet").querySelectorAll("button,input,select,textarea,a[href],summary")].filter(x => !x.disabled && x.offsetParent);
+    if(!f.length) return;
+    if(e.shiftKey && document.activeElement === f[0]){ e.preventDefault(); f[f.length-1].focus(); }
+    else if(!e.shiftKey && document.activeElement === f[f.length-1]){ e.preventDefault(); f[0].focus(); }
+  }
+});
+// evita doppi tocchi su pulsanti che salvano
+function once(btn, fn){
+  btn.onclick = async e => {
+    if(btn.disabled) return;
+    btn.disabled = true;
+    try{ await fn(e); } finally{ if(btn.isConnected) btn.disabled = false; }
+  };
+}
+
+/* ---------- scheda di una scadenza ---------- */
+function nextDue(i, doneOn){
+  const m = meta(i);
+  if(!i.due) return "";
+  const base = m.fromDone ? (doneOn || iso(today())) : i.due;
+  if(m.repeat === "1y") return addYears(base, 1, m.eom);
+  if(m.repeat === "2y") return addYears(base, 2, m.eom);
+  if(m.repeat === "season") return nextSeason(m.md, i.due < iso(today()) ? iso(today()) : i.due);
+  return "";
+}
+const repeatLabel = r => ({"1y":"ogni anno","2y":"ogni 2 anni","none":"una volta sola"}[r]);
+
+function edit(id){
+  const i = S.items.find(x => x.id === id);
+  if(!i) return;
+  const m = meta(i), custom = !preset(id);
+  const nd = nextDue(i);
+  openSheet(`
+    <h2><span class="ic" style="background:${esc(m.color)};width:40px;height:40px;font-size:21px" aria-hidden="true">${esc(m.icon)}</span>${esc(m.name)}</h2>
+    <div class="tip">${esc(m.tip)}</div>
+    ${custom ? `<label for="fName">Nome</label><input id="fName" value="${esc(i.name)}" maxlength="40" placeholder="es. Telepass, permesso ZTL…">
+      <label for="fRep">Si ripete</label><select id="fRep">
+        ${["1y","2y","none"].map(r => `<option value="${r}"${i.repeat === r ? " selected" : ""}>${repeatLabel(r)}</option>`).join("")}</select>` : ""}
+    <label for="fDue">${id === "bollo" ? "Da pagare entro il" : "Scade il"}</label>
+    <input type="date" id="fDue" value="${esc(i.due)}">
+    ${i.due && i.on ? `<button class="btn done" id="bDone">✓ ${esc(m.done)}${m.repeat !== "ask" && nd ? `<small>la prossima sarà ${esc(ilData(nd))}</small>` : ""}</button>` : ""}
+    <label for="fNote">Note (compagnia, importo, km, officina…)</label>
+    <textarea id="fNote" maxlength="400">${esc(i.note)}</textarea>
+    ${i.last ? `<p class="foot" style="text-align:left">Ultima volta segnata: ${esc(itDate(i.last))}</p>` : ""}
+    <label class="toggle">Avvisami per questa scadenza<input type="checkbox" id="fOn"${i.on ? " checked" : ""}></label>
+    <div class="actions">
+      <button class="btn" id="bSave">Salva</button>
+      ${i.due && i.on ? `<button class="btn sec" id="bCal">📅 Metti nel Calendario</button>` : ""}
+      ${custom ? `<button class="btn danger" id="bDel">Elimina questa scadenza</button>` : ""}
+    </div>`, true);
+
+  const read = () => {
+    i.due = $("fDue").value; i.note = $("fNote").value.trim(); i.on = $("fOn").checked;
+    if(custom){ i.name = $("fName").value.trim() || (i.due ? "Scadenza" : ""); i.repeat = $("fRep").value; }
+  };
+  const before = i.due;
+  $("bSave").onclick = () => {
+    read(); draftId = null; save(); render(); closeSheet();
+    if(i.due && i.on && i.due !== before) toastCal("Salvato. La data è cambiata:", [i]); else toast("Salvato ✓");
+  };
+  if($("bDel")) $("bDel").onclick = () => {
+    $("bDel").outerHTML = `<button class="btn danger strong" id="bDel2">Tocca di nuovo per eliminare</button>`;
+    $("bDel2").onclick = () => { S.items = S.items.filter(x => x.id !== id); draftId = null; save(); render(); closeSheet(); toast("Scadenza eliminata"); };
+  };
+  if($("bCal")) $("bCal").onclick = () => { read(); draftId = null; save(); render(); addToCalendar([i]); };
+  if($("bDone")) once($("bDone"), () => {
+    read(); draftId = null;
+    if(m.repeat === "ask"){ askNewDate(i); return; }
+    i.last = iso(today());
+    const n = nextDue(i, i.last);
+    if(n){ i.due = n; save(); render(); doneSheet(i); }
+    else { i.due = ""; if(custom) i.on = false; save(); render(); closeSheet(); toast("Segnato come fatto 👍"); }
+  });
+}
+function askNewDate(i){
+  const m = meta(i);
+  openSheet(`<h2><span aria-hidden="true">${esc(m.icon)}</span> ${esc(m.name)} rinnovata 🎉</h2>
+    <div class="tip">Scrivi la nuova data di scadenza che trovi sul documento nuovo.</div>
+    <label for="nDue">Nuova scadenza</label><input type="date" id="nDue">
+    <div class="actions"><button class="btn" id="nOk">Salva</button></div>`);
+  once($("nOk"), () => {
+    const v = $("nDue").value; if(!v){ $("nDue").focus(); return; }
+    i.last = iso(today()); i.due = v; save(); render(); doneSheet(i);
+  });
+}
+function doneSheet(i){
+  const m = meta(i);
+  openSheet(`<h2>Fatto 👍</h2>
+    <div class="tip">${esc(m.name)}: la prossima scadenza è ${esc(ilData(i.due))}.<br><br>Mettila subito nel Calendario, così ti arriva l'avviso. Se avevi già l'evento vecchio, viene aggiornato.</div>
+    <div class="actions"><button class="btn" id="dCal">📅 Metti nel Calendario</button><button class="btn ghost" id="dNo">Dopo</button></div>`);
+  $("dCal").onclick = () => addToCalendar([i]);
+  $("dNo").onclick = closeSheet;
+}
+
+function editCar(){
+  openSheet(`<h2>🚗 La tua auto</h2>
+    <label for="cName">Nome (es. Panda, Golf…)</label><input id="cName" value="${esc(S.car.name)}" maxlength="30">
+    <label for="cPlate">Targa</label><input id="cPlate" value="${esc(S.car.plate)}" maxlength="10" autocapitalize="characters" autocomplete="off">
+    <div class="actions"><button class="btn" id="cOk">Salva</button></div>`);
+  $("cOk").onclick = () => { S.car = {name:$("cName").value.trim(), plate:$("cPlate").value.trim().toUpperCase()}; save(); render(); closeSheet(); };
+}
+function addCustom(){
+  const id = "x" + Date.now().toString(36);
+  S.items.push({id, name:"", repeat:"1y", on:true, due:"", note:"", last:"", cal:""});
+  draftId = id;
+  edit(id);
+  $("fName").focus();
+}
+
+/* ---------- calendario (.ics) ---------- */
+const icsEsc = s => String(s).replace(/[\x00-\x08\x0B-\x1F\x7F]/g, m => m === "\r" ? "\r" : "").replace(/\\/g,"\\\\").replace(/;/g,"\\;").replace(/,/g,"\\,").replace(/\r\n|\r|\n/g,"\\n");
+function fold(line){
+  const enc = new TextEncoder(), out = []; let cur = "", n = 0;
+  for(const ch of line){
+    const b = enc.encode(ch).length;
+    if(n + b > (out.length ? 74 : 75)){ out.push(cur); cur = ""; n = 0; }
+    cur += ch; n += b;
+  }
+  out.push(cur); return out.join("\r\n ");
+}
+// avviso alle 9 di mattina, "d" giorni prima
+const trigger = d => d === 0 ? "PT9H" : d === 1 ? "-PT15H" : `-P${d-1}DT15H`;
+function buildIcs(items){
+  const now = new Date(), stamp = now.toISOString().replace(/[-:]/g,"").replace(/\.\d+Z$/,"Z");
+  const seq = Math.floor(now / 1000) - 1.7e9 | 0; // cresce nel tempo: il Calendario aggiorna l'evento invece di duplicarlo
+  const carTxt = [S.car.name, String(S.car.plate || "").toUpperCase()].filter(Boolean).join(" ");
+  const car = carTxt ? ` (${carTxt})` : "";
+  const L = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Vehicle//IT","CALSCALE:GREGORIAN","METHOD:PUBLISH"];
+  for(const i of items){
+    const m = meta(i), day = i.due.replace(/-/g,""), d = parse(i.due);
+    const end = iso(new Date(d.getFullYear(), d.getMonth(), d.getDate()+1)).replace(/-/g,"");
+    const title = `${m.icon} Scadenza ${m.name}${car}`;
+    const desc = [i.note, m.tip, "Quando hai fatto, segnalo nell'app Vehicle: " + APP_URL].filter(Boolean).join("\n\n");
+    L.push("BEGIN:VEVENT", `UID:${cleanId(i.id)}@vehicle-scadenze`, `SEQUENCE:${Math.max(0, seq)}`, `DTSTAMP:${stamp}`,
+      `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${end}`,
+      `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(desc)}`, `URL:${APP_URL}`, "TRANSP:TRANSPARENT");
+    for(const a of m.alarms){
+      const what = a === 0 ? `Oggi: ${m.name}` : `${m.name}: scadenza tra ${a} giorni`;
+      L.push("BEGIN:VALARM","ACTION:DISPLAY",`DESCRIPTION:${icsEsc(what)}`,`TRIGGER:${trigger(a)}`,"END:VALARM");
+    }
+    L.push("END:VEVENT");
+  }
+  L.push("END:VCALENDAR");
+  return L.map(fold).join("\r\n") + "\r\n";
+}
+function addToCalendar(items){
+  items = items.filter(i => i.on && i.due && daysTo(i.due) >= -15);
+  if(!items.length){ toast("Non ci sono date da mettere nel Calendario."); return; }
+  const text = buildIcs(items);
+  const name = items.length === 1 ? `scadenza-${cleanId(items[0].id)}.ics` : "scadenze-vehicle.ics";
+  const file = new File([text], name, {type:"text/calendar"});
+  const markDone = () => { for(const i of items) i.cal = i.due; S.calHelp = true; save(); render(); };
+  if(!isIOS){
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    markDone(); closeSheet();
+    toast("File scaricato: aprilo per aggiungerlo al Calendario.");
+    return;
+  }
+  // iPhone: un tocco vero sul link apre "Aggiungi al calendario". Se non si apre, si condivide il file.
+  const canShare = navigator.canShare && navigator.canShare({files:[file]});
+  openSheet(`<h2>📅 Avvisi nel Calendario</h2>
+    <div class="tip">${items.length === 1 ? `${esc(meta(items[0]).name)}: ${esc(itDate(items[0].due))}.` : `${items.length} scadenze.`}
+      Tocca il pulsante: si apre il Calendario dell'iPhone, poi tocca <b>${items.length === 1 ? "Aggiungi al calendario" : "Aggiungi tutti"}</b>.
+      Gli avvisi arrivano anche se Vehicle è chiusa.</div>
+    <div class="actions">
+      <a class="btn" id="kOpen" href="data:text/calendar;charset=utf-8,${encodeURIComponent(text)}">Apri il Calendario</a>
+      ${canShare ? `<button class="btn sec" id="kShare">Non si apre? Condividi il file</button>` : ""}
+    </div>
+    ${canShare ? `<p class="foot">Con "Condividi": scegli "Salva in File", poi apri il file da File e tocca "Aggiungi tutti".</p>` : ""}`);
+  $("kOpen").addEventListener("click", () => { markDone(); setTimeout(closeSheet, 400); });
+  if($("kShare")) $("kShare").onclick = async () => {
+    try{ await navigator.share({files:[file]}); markDone(); closeSheet(); }catch(e){}
+  };
+}
+// avviso dopo un cambio di data, con il pulsante per aggiornare il Calendario
+function toastCal(msg, items){
+  toast(msg, "Aggiorna Calendario", () => addToCalendar(items));
+}
+
+/* ---------- copia dei dati ---------- */
+once($("expBtn"), async () => {
+  toast("Preparo la copia…");
+  try{
+    const parts = ['{"app":"vehicle","v":2,"car":', JSON.stringify(S.car), ',"items":', JSON.stringify(S.items), ',"docs":['];
+    let n = 0;
+    if(typeof docsBackupParts === "function") n = await docsBackupParts(parts);
+    parts.push("]}");
+    const file = new File(parts, `vehicle-copia-${iso(today())}.json`, {type:"application/json"});
+    if(navigator.canShare && navigator.canShare({files:[file]})){
+      try{ await navigator.share({files:[file], title:"Copia Vehicle"}); }catch(e){}
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file); a.download = file.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast(`Copia salvata${n ? ` con ${n} documenti` : ""} ✓`);
+  }catch(e){
+    console.error(e);
+    toast("Non sono riuscito a fare la copia. Riprova, o elimina qualche documento molto grande.");
+  }
+});
+$("impBtn").onclick = () => $("impFile").click();
+$("impFile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if(!f) return;
+  if(f.size > 400e6){ toast("Il file è troppo grande."); return; }
+  let s;
+  try{
+    s = JSON.parse(await f.text());
+    if(!s || typeof s !== "object" || !Array.isArray(s.items)) throw 0;
+  }catch(err){ toast("Questo file non è una copia di Vehicle."); return; }
+  const nd = Array.isArray(s.docs) ? s.docs.length : 0;
+  openSheet(`<h2>Ripristinare la copia?</h2>
+    <div class="tip">Le scadenze di adesso vengono sostituite con quelle della copia${nd ? `, e aggiungo ${nd} documenti (quelli uguali vengono sovrascritti)` : ""}.</div>
+    <div class="actions"><button class="btn" id="iOk">Sì, ripristina</button><button class="btn ghost" id="iNo">Annulla</button></div>`);
+  $("iNo").onclick = closeSheet;
+  once($("iOk"), async () => {
+    S = fix(s); save(); render();
+    $("iOk").textContent = "Ripristino…";
+    let n = 0;
+    try{ n = typeof docsFromBackup === "function" ? await docsFromBackup(s.docs) : 0; }catch(err){ console.error(err); }
+    closeSheet();
+    toast("Dati ripristinati ✓" + (n ? ` (${n} documenti)` : ""));
+  });
+};
+
+/* ---------- avvio ---------- */
+let tt;
+function toast(msg, action, fn){
+  const t = $("toast");
+  t.innerHTML = esc(msg) + (action ? ` <button id="toastBtn">${esc(action)}</button>` : "");
+  if(action) $("toastBtn").onclick = () => { t.classList.remove("show"); fn(); };
+  t.classList.add("show");
+  clearTimeout(tt); tt = setTimeout(() => t.classList.remove("show"), action ? 6000 : 3200);
+}
+$("list").addEventListener("click", e => { const b = e.target.closest(".item"); if(b) edit(b.dataset.id); });
+$("carBtn").onclick = editCar;
+$("addBtn").onclick = addCustom;
+$("calAll").onclick = () => addToCalendar(S.items);
+$("hintX").onclick = () => { S.hint = true; save(); render(); };
+render();
+document.addEventListener("visibilitychange", () => { if(!document.hidden && !$("back").classList.contains("open")) render(); });
+if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+if("serviceWorker" in navigator && location.protocol === "https:"){
+  navigator.serviceWorker.register("sw.js").then(reg => {
+    document.addEventListener("visibilitychange", () => { if(!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+  // quando arriva una versione nuova si ricarica, ma solo se non stai facendo qualcosa
+  let reloading = false;
+  const hadController = !!navigator.serviceWorker.controller; // al primo avvio non serve ricaricare
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if(reloading || !hadController) return;
+    const busy = () => $("back").classList.contains("open") || $("viewer").classList.contains("open");
+    const go = () => { if(!busy()){ reloading = true; location.reload(); } };
+    if(busy()) document.addEventListener("visibilitychange", function w(){ if(document.hidden) return; document.removeEventListener("visibilitychange", w); go(); });
+    else go();
+  });
+}
