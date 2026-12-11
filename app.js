@@ -113,9 +113,12 @@ function fix(s){
     seen.add(id);
     const it = {id, on: i.on !== false, due: DATE_RE.test(i.due) ? i.due : "", note: String(i.note ?? "").slice(0, 400),
       last: DATE_RE.test(i.last) ? i.last : "", cal: DATE_RE.test(i.cal) ? i.cal : ""};
-    const p = i.prev;
-    if(p && typeof p === "object" && (DATE_RE.test(p.due) || p.due === "")) it.prev = {due:p.due, last: DATE_RE.test(p.last) ? p.last : "",
-      cal: DATE_RE.test(p.cal) ? p.cal : "", on: p.on !== false, at: DATE_RE.test(p.at) ? p.at : "", what: String(p.what ?? "").slice(0, 20)};
+    // storico per "Annulla" (fino a 10 passi); "prev" era il formato a un solo passo
+    const hist = (Array.isArray(i.hist) ? i.hist : i.prev ? [i.prev] : [])
+      .filter(p => p && typeof p === "object" && (DATE_RE.test(p.due) || p.due === "")).slice(-10)
+      .map(p => ({due:p.due, last: DATE_RE.test(p.last) ? p.last : "", cal: DATE_RE.test(p.cal) ? p.cal : "", on: p.on !== false,
+        at: DATE_RE.test(p.at) ? p.at : "", what: String(p.what ?? "").slice(0, 24)}));
+    if(hist.length) it.hist = hist;
     if(!PRESETS.some(p => p.id === id)){
       it.name = String(i.name ?? "").slice(0, 40);
       it.repeat = ["1y","2y","none"].includes(i.repeat) ? i.repeat : "1y";
@@ -269,13 +272,18 @@ function once(btn, fn){
 /* ---------- annulla ---------- */
 // prima di segnare "fatto/pagato/rinnovato" si tiene com'era, così si può tornare indietro anche giorni dopo
 const snapshot = (i, what) => ({due:i.due, last:i.last, cal:i.cal, on:i.on, at:iso(today()), what: what || meta(i).done});
-function undo(i){
-  const p = i.prev;
+function remember(i, snap){ i.hist = [...(i.hist || []), snap].slice(-10); }
+const lastStep = i => i.hist && i.hist.length ? i.hist[i.hist.length - 1] : null;
+function undo(i, quiet){
+  const p = lastStep(i);
   if(!p) return;
   i.due = p.due; i.last = p.last; i.cal = p.cal; i.on = p.on;
-  delete i.prev;
+  i.hist.pop();
+  if(!i.hist.length) delete i.hist;
   save(); render();
-  toast(`Annullato ↩︎ ${meta(i).name}: torna ${i.due ? "la scadenza " + ilData(i.due) : "com'era"}.`);
+  if(quiet) return;
+  const more = i.hist ? i.hist.length : 0;
+  toast(`Annullato ↩︎ ${meta(i).name}: ${i.due ? "scadenza " + ilData(i.due) : "com'era prima"}.${more ? " Puoi annullare ancora." : ""}`);
 }
 
 /* ---------- scheda di una scadenza ---------- */
@@ -304,11 +312,11 @@ function edit(id){
         ${["1y","2y","none"].map(r => `<option value="${r}"${i.repeat === r ? " selected" : ""}>${repeatLabel(r)}</option>`).join("")}</select>` : ""}
     <label for="fDue">${id === "bollo" ? "Da pagare entro il" : "Scade il"}</label>
     <input type="date" id="fDue" value="${esc(i.due)}">
-    ${i.due && i.on ? `<button class="btn done" id="bDone">✓ ${esc(m.done)}${m.repeat !== "ask" && nd ? `<small>la prossima sarà ${esc(ilData(nd))}</small>` : ""}</button>` : ""}
+    ${i.due && i.on ? `<button class="btn done" id="bDone">Segna come ${esc(m.done.toLowerCase())}${m.repeat !== "ask" && nd ? `<small>tocca quando l'hai fatto: la scadenza diventa ${esc(ilData(nd))}</small>` : `<small>tocca quando l'hai fatto</small>`}</button>` : ""}
     <label for="fNote">Note (compagnia, importo, km, officina…)</label>
     <textarea id="fNote" maxlength="400">${esc(i.note)}</textarea>
     ${i.last ? `<p class="foot" style="text-align:left">Ultima volta segnata: ${esc(itDate(i.last))}</p>` : ""}
-    ${i.prev ? `<button class="btn sec undo" id="bUndo">↩︎ Annulla "${esc(i.prev.what)}"<small>segnato ${esc(ilData(i.prev.at || iso(today())))} · torna ${i.prev.due ? "la scadenza " + esc(ilData(i.prev.due)) : "com'era prima"}</small></button>` : ""}
+    ${lastStep(i) ? (p => `<button class="btn sec undo" id="bUndo">↩︎ Annulla "${esc(p.what)}"<small>segnato ${esc(ilData(p.at || iso(today())))} · torna ${p.due ? "la scadenza " + esc(ilData(p.due)) : "com'era prima"}${i.hist.length > 1 ? ` · altri ${i.hist.length - 1} passi indietro possibili` : ""}</small></button>`)(lastStep(i)) : ""}
     <label class="toggle">Avvisami per questa scadenza<input type="checkbox" id="fOn"${i.on ? " checked" : ""}></label>
     <div class="actions">
       <button class="btn" id="bSave">Salva</button>
@@ -330,12 +338,12 @@ function edit(id){
     $("bDel2").onclick = () => { S.items = S.items.filter(x => x.id !== id); draftId = null; save(); render(); closeSheet(); toast("Scadenza eliminata"); };
   };
   if($("bCal")) $("bCal").onclick = () => { read(); draftId = null; save(); render(); addToCalendar([i]); };
-  if($("bUndo")) $("bUndo").onclick = () => { closeSheet(); undo(i); };
+  if($("bUndo")) $("bUndo").onclick = () => { undo(i, true); edit(id); toast("Annullato ↩︎"); };
   if($("bDone")) once($("bDone"), () => {
     const snap = snapshot(i); // com'era prima del tocco
     read(); draftId = null;
     if(m.repeat === "ask"){ askNewDate(i, snap); return; }
-    i.prev = snap;
+    remember(i, snap);
     i.last = iso(today());
     const n = nextDue(i, i.last);
     if(n){ i.due = n; save(); render(); doneSheet(i); }
@@ -350,7 +358,7 @@ function askNewDate(i, snap){
     <div class="actions"><button class="btn" id="nOk">Salva</button></div>`);
   once($("nOk"), () => {
     const v = $("nDue").value; if(!v){ $("nDue").focus(); return; }
-    i.prev = snap || snapshot(i); i.last = iso(today()); i.due = v; save(); render(); doneSheet(i);
+    remember(i, snap || snapshot(i)); i.last = iso(today()); i.due = v; save(); render(); doneSheet(i);
   });
 }
 function doneSheet(i){

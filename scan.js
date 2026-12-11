@@ -382,7 +382,7 @@ function scanResult(text, type, file){
       if(!on || !v) return;
       const it = S.items.find(i => i.id === p.id);
       if(it){
-        it.prev = snapshot(it, "Letto dal documento");
+        remember(it, snapshot(it, "Letto dal documento"));
         it.due = v; it.on = true;
         if(p.paid) it.last = p.paid;
         if(p.note && !it.note.includes(p.note)) it.note = (it.note ? it.note + "\n" : "") + p.note;
