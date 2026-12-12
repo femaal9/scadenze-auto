@@ -474,13 +474,23 @@ function buildIcs(items){
       `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${end}`,
       `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(desc)}`, `URL:${APP_URL}`, "TRANSP:TRANSPARENT");
     for(const a of m.alarms){
-      const what = a === 0 ? `Oggi: ${m.name}` : `${m.name}: scadenza tra ${a} giorni`;
+      const what = a === 0 ? `Oggi: ${m.name}` : a === 1 ? `${m.name}: scadenza domani` : `${m.name}: scadenza tra ${a} giorni`;
       L.push("BEGIN:VALARM","ACTION:DISPLAY",`DESCRIPTION:${icsEsc(what)}`,`TRIGGER:${trigger(a)}`,"END:VALARM");
     }
     L.push("END:VEVENT");
   }
   L.push("END:VCALENDAR");
   return L.map(fold).join("\r\n") + "\r\n";
+}
+// sull'iPhone l'app sulla Home non apre un .ics creato sul telefono: serve un link a un indirizzo vero
+const ICS_API = "https://rig-book.pages.dev/api/vehicle-ics";
+function icsLink(items){
+  const q = new URLSearchParams();
+  for(const i of items){
+    const m = meta(i), custom = !preset(i.id);
+    q.append("e", [cleanId(i.id), i.due, m.alarms.join("."), custom ? String(m.name).replace(/~/g, "-").slice(0, 40) : ""].join("~").replace(/~$/, ""));
+  }
+  return ICS_API + "?" + q;
 }
 function addToCalendar(items){
   items = items.filter(i => i.on && i.due && daysTo(i.due) >= -15);
@@ -504,10 +514,10 @@ function addToCalendar(items){
       Tocca il pulsante: si apre il Calendario dell'iPhone, poi tocca <b>${items.length === 1 ? "Aggiungi al calendario" : "Aggiungi tutti"}</b>.
       Gli avvisi arrivano anche se Vehicle è chiusa.</div>
     <div class="actions">
-      <a class="btn" id="kOpen" href="data:text/calendar;charset=utf-8,${encodeURIComponent(text)}">Apri il Calendario</a>
+      <a class="btn" id="kOpen" href="${esc(icsLink(items))}">Apri il Calendario</a>
       ${canShare ? `<button class="btn sec" id="kShare">Non si apre? Condividi il file</button>` : ""}
     </div>
-    ${canShare ? `<p class="foot">Con "Condividi": scegli "Salva in File", poi apri il file da File e tocca "Aggiungi tutti".</p>` : ""}`);
+    <p class="foot">Per creare l'evento, nome e data della scadenza passano un attimo dal server di Vehicle (niente note, targa o documenti, e non viene salvato nulla).${canShare ? ` Con "Condividi": scegli "Salva in File", poi apri il file da File e tocca "Aggiungi tutti".` : ""}</p>`);
   $("kOpen").addEventListener("click", () => { markDone(); setTimeout(closeSheet, 400); });
   if($("kShare")) $("kShare").onclick = async () => {
     try{ await navigator.share({files:[file]}); markDone(); closeSheet(); }catch(e){}
