@@ -3,7 +3,8 @@ const KEY = "scadenzeauto.v1";
 const APP_URL = "https://femaal9.github.io/scadenze-auto/";
 
 /* ---------- regole delle scadenze ---------- */
-// repeat: "1y" | "2y" | "season" (date fisse ogni anno) | "ask" (chiede la nuova data) | "none"
+// optional: non c'è di base, si aggiunge da "＋ Aggiungi un'altra scadenza" (solo a chi serve)
+// repeat: "1y" | "2y" | "10y" | "season" (date fisse ogni anno) | "ask" (chiede la nuova data) | "none"
 // eom: la scadenza vale fino a fine mese
 // fromDone: la prossima si conta dal giorno in cui l'hai fatta (revisione, tagliando), non dalla vecchia scadenza
 // alarms: giorni prima della scadenza in cui suona l'avviso (massimo 2: l'iPhone ne mostra 2)
@@ -29,6 +30,15 @@ const PRESETS = [
   {id:"patente", name:"Patente", icon:"🪪", color:"#EFE7FF", repeat:"ask", alarms:[90,30],
    tip:"La scadenza è sul fronte della patente (campo 4b) e cade nel giorno del tuo compleanno. Dura 10 anni se la rinnovi prima dei 50 anni, 5 anni tra i 50 e i 70, 3 anni tra i 70 e gli 80, 2 anni dopo gli 80. Non c'è tolleranza: prenota la visita medica 2–3 mesi prima.",
    done:"Rinnovata"},
+  {id:"metano", name:"Bombole metano", icon:"🫧", color:"#E4F4EC", repeat:"ask", optional:true, alarms:[60,15],
+   tip:"Le bombole del metano vanno revisionate: ogni 5 anni quelle italiane (DGM), ogni 4 anni quelle europee (R110). Alcune bombole R110 in materiale composito si controllano insieme alla revisione dell'auto, ogni 2 anni. La data giusta è stampata sul collo della bombola e sul cartellino GFBM, di solito nel vano motore. Con le bombole scadute l'auto non passa la revisione e rischi la multa. La revisione è gratis: paghi solo smontaggio e rimontaggio.",
+   done:"Revisionate"},
+  {id:"gpl", name:"Serbatoio GPL", icon:"⛽", color:"#FFEFD9", repeat:"10y", fromDone:true, optional:true, alarms:[90,20],
+   tip:"Il serbatoio del GPL va sostituito 10 anni dopo il collaudo: se l'impianto è di fabbrica, dalla prima immatricolazione; se l'hai montato dopo, dalla data del collaudo dell'impianto. Con il serbatoio scaduto l'auto non passa la revisione e rischi multa e fermo. Prenota per tempo in un'officina GPL autorizzata.",
+   done:"Sostituito"},
+  {id:"rimorchio", name:"Revisione rimorchio", icon:"🛞", color:"#ECEAF7", repeat:"2y", eom:true, fromDone:true, optional:true, alarms:[30,5],
+   tip:"Rimorchi e carrelli fino a 3,5 tonnellate: prima revisione 4 anni dopo l'immatricolazione, poi ogni 2 anni, entro la fine del mese. Si fa alla Motorizzazione. Oltre 3,5 tonnellate la revisione è ogni anno: in quel caso aggiungi una scadenza tua che si ripete ogni anno.",
+   done:"Fatta"},
 ];
 
 /* ---------- dove trovare le date ---------- */
@@ -63,6 +73,18 @@ const WHERE = {
   estive: [
     {t:"Data fissa: entro il 15 maggio togli le invernali, se hanno un codice di velocità più basso di quello scritto sul libretto."},
     {t:"Il codice di velocità è l'ultima lettera della sigla sulla gomma (es. 205/55 R16 91 H → H)."},
+  ],
+  metano: [
+    {t:"Sul collo di ogni bombola è stampata la data (o la scadenza) del collaudo: guardala nel bagagliaio o sotto l'auto."},
+    {t:"Sul cartellino GFBM, di solito nel vano motore, e sul libretto: chiedi all'officina del metano se non lo trovi."},
+  ],
+  gpl: [
+    {t:"Sull'etichetta del serbatoio c'è la data di collaudo: la scadenza è 10 anni dopo."},
+    {t:"Sul libretto (carta di circolazione) è annotato l'impianto GPL con la sua data di collaudo."},
+  ],
+  rimorchio: [
+    {t:"Sul libretto del rimorchio, o sul certificato dell'ultima revisione."},
+    {t:"Gratis, con la targa del rimorchio: Portale dell'Automobilista → \"Verifica ultima revisione\".", url:PORTALE, l:"Portale dell'Automobilista"},
   ],
   patente: [
     {t:"Sul fronte della patente, al punto 4b."},
@@ -133,7 +155,7 @@ function fixItems(list, main, type){
     }
     items.push(it);
   }
-  for(const p of PRESETS) if(!seen.has(p.id) && (main || p.id !== "patente")) items.push(freshItem(p, type));
+  for(const p of PRESETS) if(!seen.has(p.id) && !p.optional && (main || p.id !== "patente")) items.push(freshItem(p, type));
   return items;
 }
 function fix(s){
@@ -331,6 +353,7 @@ function prevDue(i){
   if(!i.due) return "";
   if(m.repeat === "1y") return addYears(i.due, -1, m.eom);
   if(m.repeat === "2y") return addYears(i.due, -2, m.eom);
+  if(m.repeat === "10y") return addYears(i.due, -10, m.eom);
   if(m.repeat === "season") return addYears(i.due, -1);
   return "";
 }
@@ -387,6 +410,7 @@ function nextDue(i, doneOn){
   const base = m.fromDone ? (doneOn || iso(today())) : i.due;
   if(m.repeat === "1y") return addYears(base, 1, m.eom);
   if(m.repeat === "2y") return addYears(base, 2, m.eom);
+  if(m.repeat === "10y") return addYears(base, 10, m.eom);
   if(m.repeat === "season") return nextSeason(m.md, i.due < iso(today()) ? iso(today()) : i.due);
   return "";
 }
@@ -395,7 +419,7 @@ const repeatLabel = r => ({"1y":"ogni anno","2y":"ogni 2 anni","none":"una volta
 function edit(id){
   const i = S.items.find(x => x.id === id);
   if(!i) return;
-  const m = meta(i), custom = !preset(id);
+  const m = meta(i), custom = !preset(id), removable = custom || m.optional;
   const nd = nextDue(i);
   openSheet(`
     <h2><span class="ic" style="background:${esc(m.color)};width:40px;height:40px;font-size:21px" aria-hidden="true">${esc(m.icon)}</span>${esc(m.name)}</h2>
@@ -418,7 +442,7 @@ function edit(id){
     <div class="actions">
       <button class="btn" id="bSave">Salva</button>
       ${i.due && i.on ? `<button class="btn sec" id="bCal">📅 Metti nel Calendario</button>` : ""}
-      ${custom ? `<button class="btn danger" id="bDel">Elimina questa scadenza</button>` : `<button class="btn danger" id="bReset">Azzera questa voce</button>`}
+      ${removable ? `<button class="btn danger" id="bDel">Elimina questa scadenza</button>` : `<button class="btn danger" id="bReset">Azzera questa voce</button>`}
     </div>`, true);
 
   const read = () => {
@@ -452,8 +476,8 @@ function edit(id){
 }
 function askNewDate(i, snap){
   const m = meta(i);
-  openSheet(`<h2><span aria-hidden="true">${esc(m.icon)}</span> ${esc(m.name)} rinnovata 🎉</h2>
-    <div class="tip">Scrivi la nuova data di scadenza che trovi sul documento nuovo.</div>
+  openSheet(`<h2><span aria-hidden="true">${esc(m.icon)}</span> ${esc(m.name)}: ${esc(m.done.toLowerCase())} 🎉</h2>
+    <div class="tip">Scrivi la nuova data di scadenza che trovi ${i.id === "metano" ? "stampata sulle bombole o sul cartellino GFBM" : "sul documento nuovo"}.</div>
     <label for="nDue">Nuova scadenza</label><input type="date" id="nDue">
     <div class="actions"><button class="btn" id="nOk">Salva</button></div>`);
   once($("nOk"), () => {
@@ -503,7 +527,7 @@ function addVehicle(){
   once($("cOk"), () => {
     const type = VTYPES[$("cType").value] ? $("cType").value : "auto";
     const v = {id:newVid(), name:$("cName").value.trim(), plate:$("cPlate").value.trim().toUpperCase(), type,
-      items: PRESETS.filter(p => p.id !== "patente").map(p => freshItem(p, type))};
+      items: PRESETS.filter(p => p.id !== "patente" && !p.optional).map(p => freshItem(p, type))};
     S.cars.push(v); S.cur = v.id; save(); render();
     if(typeof docsRender === "function") docsRender();
     closeSheet(); window.scrollTo({top:0});
@@ -531,7 +555,23 @@ function deleteVehicle(v){
     closeSheet(); toast("Veicolo eliminato");
   });
 }
+// "＋ Aggiungi un'altra scadenza": prima le voci pronte che non hai ancora, poi quella scritta da te
 function addCustom(){
+  const extra = PRESETS.filter(p => p.optional && !S.items.some(i => i.id === p.id));
+  if(!extra.length){ addOwn(); return; }
+  openSheet(`<h2>＋ Aggiungi una scadenza</h2>
+    <div class="mlist">${extra.map(p => `<button class="mopen pick" data-p="${esc(p.id)}"><span class="ic" style="background:${esc(p.color)}" aria-hidden="true">${esc(p.icon)}</span> <span>${esc(p.name)}<small>${esc(PICK_HINT[p.id] || "")}</small></span></button>`).join("")}
+      <button class="mopen pick" data-p=""><span class="ic" style="background:#EEF0F4" aria-hidden="true">✏️</span> <span>Un'altra scadenza<small>la scrivi tu: Telepass, ZTL, abbonamento parcheggio…</small></span></button></div>`);
+  $("sheet").querySelectorAll(".pick").forEach(b => b.onclick = () => {
+    const p = preset(b.dataset.p);
+    if(!p){ addOwn(); return; }
+    S.items.push(freshItem(p, S.V.type));
+    draftId = p.id; // se chiudi senza mettere la data, non resta nella lista
+    edit(p.id);
+  });
+}
+const PICK_HINT = {metano:"revisione ogni 4 o 5 anni", gpl:"da sostituire ogni 10 anni", rimorchio:"o carrello: ogni 2 anni"};
+function addOwn(){
   const id = "x" + Date.now().toString(36);
   S.items.push({id, name:"", repeat:"1y", on:true, due:"", note:"", last:"", cal:""});
   draftId = id;
@@ -579,7 +619,12 @@ function buildIcs(items){
 const ICS_API = "https://rig-book.pages.dev/api/vehicle-ics";
 // nome dell'evento nel Calendario: il primo veicolo tiene i nomi di sempre (così gli eventi già messi si aggiornano),
 // gli altri hanno il loro codice davanti
-const calKind = i => { const v = vOf(i); return v === S.cars[0] || i.id === "patente" ? cleanId(i.id) : ("x" + (v.id + i.id).replace(/[^a-z0-9]/gi, "")).slice(0, 31); };
+// le voci aggiunte (metano, GPL, rimorchio) vanno al server come voci "x…" con il loro nome
+const calKind = i => {
+  const v = vOf(i), plain = v === S.cars[0] || i.id === "patente", opt = (preset(i.id) || {}).optional;
+  if(plain && !opt) return cleanId(i.id);
+  return ("x" + ((plain ? "" : v.id) + i.id).replace(/[^a-z0-9]/gi, "")).slice(0, 31);
+};
 function icsLink(items){
   const q = new URLSearchParams();
   for(const i of items){
