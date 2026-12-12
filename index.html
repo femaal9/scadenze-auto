@@ -37,6 +37,16 @@ header img{width:52px;height:52px;border-radius:14px;flex:none}
 header h1{margin:0;font-size:26px;line-height:1.1;letter-spacing:-.02em}
 .carname{position:relative;background:none;border:0;padding:2px 0 0;line-height:1.3;color:var(--muted);font-size:15px;text-align:left}
 .carname b{color:var(--ink)}
+.vrow{display:flex;gap:8px;overflow-x:auto;margin:-8px -18px 18px;padding:2px 18px 4px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.vrow::-webkit-scrollbar{display:none}
+.vrow[hidden]{display:none}
+.vchip{flex:none;display:flex;align-items:center;gap:6px;border:1.5px solid var(--line,#E6E0D6);background:#fff;color:var(--ink);border-radius:999px;padding:8px 14px;font:inherit;font-size:15px;font-weight:600;min-height:40px}
+.vchip.on{background:var(--ink);border-color:var(--ink);color:#fff}
+.vchip.add{color:var(--orange-ink);font-size:18px;padding:8px 14px}
+.vdot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.vdot.bad{background:var(--red)}
+.vdot.warn{background:var(--orange)}
+.vchip.on .vdot{box-shadow:0 0 0 2px #fff}
 .carname::after{content:"";position:absolute;inset:-12px -8px}  /* zona di tocco più grande, senza spostare il titolo */
 header h1{padding-top:1px}
 
@@ -163,6 +173,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
       <button class="carname" id="carBtn"></button>
     </div>
   </header>
+  <nav class="vrow" id="vrow" aria-label="I tuoi veicoli" hidden></nav>
 
   <div class="hint" id="hint" hidden><span aria-hidden="true">📲</span><p><b>Installala come app:</b> tocca Condividi ⬆︎ in basso, poi "Aggiungi alla schermata Home". Attenzione: i dati di Safari e quelli dell'app sono separati, quindi inserisci le date dopo averla installata.</p><button id="hintX" aria-label="Chiudi il suggerimento">✕</button></div>
   <div class="hero" id="hero" aria-live="polite"></div>
@@ -175,6 +186,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--orange)}
   <div class="actions">
     <button class="btn" id="calAll">📅 Metti le scadenze nel Calendario</button>
     <button class="btn sec" id="addBtn">＋ Aggiungi un'altra scadenza</button>
+    <button class="btn sec" id="vAddBtn">🚗 Aggiungi un altro veicolo</button>
     <div class="row">
       <button class="btn ghost" id="expBtn">Salva copia dei dati</button>
       <button class="btn ghost" id="impBtn">Ripristina copia</button>

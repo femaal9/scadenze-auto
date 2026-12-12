@@ -345,7 +345,7 @@ function scanResult(text, type, file){
   openSheet(`<h2>${props.length ? "Ecco cosa ho trovato" : "Non sono riuscito a capire le date"}</h2>
     <label for="rType">Che documento è?</label>
     <select id="rType"><option value="">— scegli —</option>${Object.entries(DOC_TYPES).map(([k, v]) => `<option value="${k}"${k === type ? " selected" : ""}>${esc(v.name)}</option>`).join("")}</select>
-    ${props.map((p, n) => { const m = meta(S.items.find(i => i.id === p.id) || {id:p.id}); return `
+    ${props.map((p, n) => { const m = meta(itemFor(p.id) || {id:p.id}); return `
       <div class="tip" style="margin-top:14px">
         <label class="toggle" style="margin:0 0 8px;padding:0"><span><span aria-hidden="true">${esc(m.icon)}</span> ${esc(m.name)}${p.sure ? "" : ' <span class="pill p-warn" style="font-size:11px;padding:3px 8px">da controllare</span>'}</span><input type="checkbox" id="rOn${n}" checked></label>
         ${p.paid ? `<div class="pill p-ok" style="display:inline-block;margin-bottom:8px">✓ ${esc(m.done || "Fatto")} ${esc(ilData(p.paid))}</div>` : ""}
@@ -386,7 +386,7 @@ function scanResult(text, type, file){
     const saved = [];
     vals.forEach(({p, v, on}) => {
       if(!on || !v) return;
-      const it = S.items.find(i => i.id === p.id);
+      const it = itemFor(p.id);
       if(it){
         remember(it, snapshot(it, "Letto dal documento"));
         it.due = v; it.on = true;

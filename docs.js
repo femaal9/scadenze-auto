@@ -111,7 +111,7 @@ async function docAdd(file, kind, name, back){
   const a = await readPart(file), b = back ? await readPart(back) : null;
   if(b && a.buf.byteLength + b.buf.byteLength > MAX_DOC) throw new Error("big");
   const doc = {id:newId(), kind: DOC_KINDS[kind] ? kind : "altro",
-    name: String(name || defaultDocName(kind)).slice(0, 60), mime: a.mime, added: iso(today()),
+    name: String(name || defaultDocName(kind)).slice(0, 60), mime: a.mime, added: iso(today()), car: kind === "patente" ? "" : curVid(),
     size: a.buf.byteLength + (b ? b.buf.byteLength : 0)};
   if(b) doc.extra = [{mime: b.mime, size: b.buf.byteLength}];
   await docPutBoth(doc, a.buf, b ? [b.buf] : []);
@@ -147,12 +147,20 @@ const docErr = e => e && e.message === "big" ? "Il file è troppo grande (massim
 
 /* ---------- lista nella pagina ---------- */
 let DOCS = [], renderSeq = 0;
+// ogni veicolo vede i suoi documenti; la patente si vede in tutti.
+// Un documento senza veicolo (o di un veicolo eliminato) va col primo.
+const curVid = () => typeof S !== "undefined" && S.V ? S.V.id : "";
+function docVisible(d){
+  if(typeof S === "undefined" || !S.cars || d.kind === "patente") return true;
+  const owner = S.cars.some(c => c.id === d.car) ? d.car : S.cars[0].id;
+  return owner === S.V.id;
+}
 async function docsRender(){
   const my = ++renderSeq;
   let list = [];
   try{ list = await metaAll(); }catch(e){ console.error(e); }
   if(my !== renderSeq) return; // è arrivata una lista più nuova
-  DOCS = list.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || b.added.localeCompare(a.added));
+  DOCS = list.filter(docVisible).sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || b.added.localeCompare(a.added));
   const box = $("docList");
   if(!DOCS.length){
     box.innerHTML = `<button class="docempty" id="docFirst"><b>📁 Aggiungi il primo documento</b><br>Polizza, libretto, patente, ricevute: li apri in un attimo, anche senza rete.</button>`;
@@ -475,7 +483,7 @@ async function docsBackupParts(parts){
   for(const d of list){
     const bufs = await filesGet(d).catch(() => null);
     if(!bufs || !bufs[0]) continue;
-    parts.push(n ? "," : "", JSON.stringify({id:d.id, kind:d.kind, name:d.name, mime:d.mime, added:d.added, data:""}).replace(/""}$/, '"'), bufToB64(bufs[0]), '"');
+    parts.push(n ? "," : "", JSON.stringify({id:d.id, kind:d.kind, name:d.name, mime:d.mime, added:d.added, car:d.car || "", data:""}).replace(/""}$/, '"'), bufToB64(bufs[0]), '"');
     const more = bufs.slice(1).filter(Boolean);
     if(more.length){
       parts.push(',"extra":[');
@@ -511,7 +519,7 @@ async function docsFromBackup(list){
         more.push(b); extra.push({mime: m, size: b.byteLength}); size += b.byteLength;
       }
       const doc = {id, kind: DOC_KINDS[d.kind] ? d.kind : "altro", name: String(d.name || "Documento").slice(0, 60), mime,
-        added: DATE_RE.test(d.added) ? d.added : iso(today()), size};
+        added: DATE_RE.test(d.added) ? d.added : iso(today()), size, car: String(d.car || "").replace(/[^a-z0-9_-]/gi, "").slice(0, 12)};
       if(extra.length) doc.extra = extra;
       await docDel(id).catch(() => {}); // niente foto vecchie rimaste sotto lo stesso id
       await docPutBoth(doc, buf, more);

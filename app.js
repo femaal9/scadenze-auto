@@ -96,20 +96,27 @@ function nextSeason(md, after){ // prossima data fissa (MM-GG) dopo "after"
 }
 
 /* ---------- dati ---------- */
+// Più veicoli: S.cars = [{id,name,plate,type,items}], S.cur = veicolo aperto.
+// S.car e S.items indicano sempre il veicolo aperto. La patente è della persona: sta solo nel primo veicolo.
 const cleanId = s => String(s ?? "").replace(/[^a-z0-9_-]/gi, "").slice(0, 40);
-function blank(){
-  return {car:{name:"", plate:""}, items: PRESETS.map(p => ({
-    id:p.id, on:true, due: p.repeat === "season" ? nextSeason(p.md) : "", note:"", last:"", cal:""
-  }))};
+const VTYPES = {auto:{icon:"🚗", name:"Auto"}, moto:{icon:"🏍️", name:"Moto"}, furgone:{icon:"🚐", name:"Furgone / camper"}};
+const MAX_CARS = 10;
+const newVid = () => "v" + Date.now().toString(36).slice(-6) + Math.random().toString(36).slice(2, 4);
+const freshItem = (p, type) => ({id:p.id, on: !(type === "moto" && p.repeat === "season"), due: p.repeat === "season" ? nextSeason(p.md) : "", note:"", last:"", cal:""});
+class State{
+  constructor(o){ Object.assign(this, o); }
+  get V(){ return this.cars.find(c => c.id === this.cur) || this.cars[0]; }
+  get car(){ return this.V; }
+  get items(){ return this.V.items; }
+  set items(v){ this.V.items = v; }
 }
-// rende sicuri i dati letti (anche da versioni vecchie o da una copia): una voce rovinata non deve cancellare le altre
-function fix(s){
-  const c = s.car && typeof s.car === "object" ? s.car : {};
+// rende sicure le voci di un veicolo (anche da versioni vecchie o da una copia): una voce rovinata non deve cancellare le altre
+function fixItems(list, main, type){
   const seen = new Set(), items = [];
-  for(const i of Array.isArray(s.items) ? s.items : []){
+  for(const i of Array.isArray(list) ? list : []){
     if(!i || typeof i !== "object") continue;
     const id = cleanId(i.id);
-    if(!id || seen.has(id)) continue;
+    if(!id || seen.has(id) || (!main && id === "patente")) continue;
     seen.add(id);
     const it = {id, on: i.on !== false, due: DATE_RE.test(i.due) ? i.due : "", note: String(i.note ?? "").slice(0, 400),
       last: DATE_RE.test(i.last) ? i.last : "", cal: DATE_RE.test(i.cal) ? i.cal : ""};
@@ -126,16 +133,33 @@ function fix(s){
     }
     items.push(it);
   }
-  for(const p of PRESETS) if(!seen.has(p.id)) items.push({id:p.id, on:true, due: p.repeat === "season" ? nextSeason(p.md) : "", note:"", last:"", cal:""});
-  return {car:{name:String(c.name ?? "").slice(0, 30), plate:String(c.plate ?? "").slice(0, 10)}, items,
-    calHelp: !!s.calHelp, hint: !!s.hint};
+  for(const p of PRESETS) if(!seen.has(p.id) && (main || p.id !== "patente")) items.push(freshItem(p, type));
+  return items;
 }
+function fix(s){
+  s = s && typeof s === "object" ? s : {};
+  const old = s.car && typeof s.car === "object" ? s.car : {};
+  let list = Array.isArray(s.cars) && s.cars.length ? s.cars : [{id:"main", name:old.name, plate:old.plate, items:s.items}];
+  list = list.filter(c => c && typeof c === "object").slice(0, MAX_CARS);
+  if(!list.length) list = [{id:"main"}];
+  const ids = new Set();
+  const cars = list.map((c, k) => {
+    let id = cleanId(c.id).slice(0, 12) || newVid();
+    if(ids.has(id)) id = newVid();
+    ids.add(id);
+    const type = VTYPES[c.type] ? c.type : "auto";
+    return {id, name: String(c.name ?? "").slice(0, 30), plate: String(c.plate ?? "").slice(0, 10), type, items: fixItems(c.items, k === 0, type)};
+  });
+  return new State({cars, cur: cars.some(c => c.id === s.cur) ? s.cur : cars[0].id, calHelp: !!s.calHelp, hint: !!s.hint});
+}
+const blank = () => fix({});
+const isBackup = s => s && typeof s === "object" && (Array.isArray(s.items) || Array.isArray(s.cars));
 function load(){
   const raw = localStorage.getItem(KEY);
   if(!raw) return blank();
   try{
     const s = JSON.parse(raw);
-    if(s && Array.isArray(s.items)) return fix(s);
+    if(isBackup(s)) return fix(s);
   }catch(e){}
   // dati illeggibili: si tiene una copia invece di cancellarli
   try{ localStorage.setItem(KEY + ".corrupt", raw); }catch(e){}
@@ -146,6 +170,11 @@ function save(){
   try{ localStorage.setItem(KEY, JSON.stringify(S)); }
   catch(e){ toast("Non riesco a salvare: la memoria del telefono è piena."); }
 }
+// veicolo a cui appartiene una voce; la patente si cerca sempre nel primo
+const vOf = i => S.cars.find(c => c.items.includes(i)) || S.V;
+const itemFor = id => id === "patente" ? S.cars[0].items.find(i => i.id === id) : S.items.find(i => i.id === id);
+const vIcon = v => (VTYPES[v.type] || VTYPES.auto).icon;
+const vName = v => v.name || (v.type === "moto" ? "La mia moto" : v.type === "furgone" ? "Il mio furgone" : "La mia auto");
 const preset = id => PRESETS.find(p => p.id === id);
 const meta = i => preset(i.id) || {name:i.name || "Nuova scadenza", icon:"📌", color:"#EEF0F4", repeat:i.repeat || "none", alarms:[14,1], done:"Fatto",
   tip:"Una scadenza tua: scegli la data e ogni quanto si ripete."};
@@ -179,9 +208,17 @@ function sorted(){
     return (a.due || "").localeCompare(b.due || "");
   });
 }
+function vDot(v){
+  const ds = v.items.filter(i => i.on && i.due).map(i => daysTo(i.due));
+  return ds.some(d => d <= 7) ? "bad" : ds.some(d => d <= 30) ? "warn" : "";
+}
 function render(){
-  const c = S.car;
-  $("carBtn").innerHTML = c.name || c.plate ? `<b>${esc(c.name || "La mia auto")}</b>${c.plate ? " · " + esc(c.plate.toUpperCase()) : ""} <span aria-hidden="true">✎</span>` : "Tocca per dare un nome alla tua auto <span aria-hidden=\"true\">✎</span>";
+  const c = S.car, multi = S.cars.length > 1;
+  $("carBtn").innerHTML = c.name || c.plate || multi ? `${multi ? `<span aria-hidden="true">${esc(vIcon(c))}</span> ` : ""}<b>${esc(vName(c))}</b>${c.plate ? " · " + esc(c.plate.toUpperCase()) : ""} <span aria-hidden="true">✎</span>` : `Tocca per dare un nome ${c.type === "auto" ? "alla tua auto" : "al tuo veicolo"} <span aria-hidden="true">✎</span>`;
+  $("vrow").hidden = !multi;
+  $("vrow").innerHTML = multi ? S.cars.map(v => { const dot = vDot(v); return `<button class="vchip${v === c ? " on" : ""}" data-v="${esc(v.id)}" aria-pressed="${v === c}"><span aria-hidden="true">${esc(vIcon(v))}</span>${esc(vName(v))}${dot ? `<i class="vdot ${dot}" aria-label="${dot === "bad" ? "scadenza molto vicina" : "scadenza vicina"}"></i>` : ""}</button>`; }).join("")
+    + (S.cars.length < MAX_CARS ? `<button class="vchip add" data-add="1" aria-label="Aggiungi un veicolo">＋</button>` : "") : "";
+  $("vAddBtn").hidden = multi || S.cars.length >= MAX_CARS;
 
   const on = S.items.filter(i => i.on);
   const real = on.filter(i => meta(i).repeat !== "season"); // le gomme hanno già la data: non contano per capire se è il primo avvio
@@ -435,12 +472,64 @@ function doneSheet(i){
   $("dUndo").onclick = () => { closeSheet(); undo(i); };
 }
 
+const typeSelect = t => `<label for="cType">Tipo</label><select id="cType">${Object.entries(VTYPES).map(([k, v]) => `<option value="${k}"${k === t ? " selected" : ""}>${esc(v.icon + " " + v.name)}</option>`).join("")}</select>`;
 function editCar(){
-  openSheet(`<h2>🚗 La tua auto</h2>
-    <label for="cName">Nome (es. Panda, Golf…)</label><input id="cName" value="${esc(S.car.name)}" maxlength="30">
-    <label for="cPlate">Targa</label><input id="cPlate" value="${esc(S.car.plate)}" maxlength="10" autocapitalize="characters" autocomplete="off">
-    <div class="actions"><button class="btn" id="cOk">Salva</button></div>`);
-  $("cOk").onclick = () => { S.car = {name:$("cName").value.trim(), plate:$("cPlate").value.trim().toUpperCase()}; save(); render(); closeSheet(); };
+  const v = S.V, multi = S.cars.length > 1;
+  openSheet(`<h2><span aria-hidden="true">${esc(vIcon(v))}</span> ${esc(multi ? vName(v) : v.type === "auto" ? "La tua auto" : "Il tuo veicolo")}</h2>
+    <label for="cName">Nome (es. Panda, Golf, Vespa…)</label><input id="cName" value="${esc(v.name)}" maxlength="30">
+    <label for="cPlate">Targa</label><input id="cPlate" value="${esc(v.plate)}" maxlength="10" autocapitalize="characters" autocomplete="off">
+    ${typeSelect(v.type)}
+    <div class="actions"><button class="btn" id="cOk">Salva</button>
+      ${S.cars.length < MAX_CARS ? `<button class="btn sec" id="cAdd">＋ Aggiungi un altro veicolo</button>` : ""}
+      ${multi ? `<button class="btn danger" id="cDel">Elimina questo veicolo</button>` : ""}</div>`);
+  $("cOk").onclick = () => { v.name = $("cName").value.trim(); v.plate = $("cPlate").value.trim().toUpperCase(); v.type = VTYPES[$("cType").value] ? $("cType").value : "auto"; save(); render(); closeSheet(); };
+  if($("cAdd")) $("cAdd").onclick = addVehicle;
+  if($("cDel")) $("cDel").onclick = () => deleteVehicle(v);
+}
+function switchVehicle(id){
+  if(!S.cars.some(c => c.id === id) || S.cur === id) return;
+  S.cur = id; save(); render();
+  if(typeof docsRender === "function") docsRender();
+  window.scrollTo({top:0});
+}
+function addVehicle(){
+  if(S.cars.length >= MAX_CARS){ toast(`Al massimo ${MAX_CARS} veicoli.`); return; }
+  openSheet(`<h2>＋ Aggiungi un veicolo</h2>
+    <div class="tip">Avrà le sue scadenze e i suoi documenti. La patente resta una sola${S.cars[0].name ? `, insieme a ${esc(S.cars[0].name)}` : ""}.</div>
+    ${typeSelect("auto")}
+    <label for="cName">Nome (es. Panda, Golf, Vespa…)</label><input id="cName" maxlength="30">
+    <label for="cPlate">Targa (facoltativa)</label><input id="cPlate" maxlength="10" autocapitalize="characters" autocomplete="off">
+    <div class="actions"><button class="btn" id="cOk">Aggiungi</button></div>`);
+  once($("cOk"), () => {
+    const type = VTYPES[$("cType").value] ? $("cType").value : "auto";
+    const v = {id:newVid(), name:$("cName").value.trim(), plate:$("cPlate").value.trim().toUpperCase(), type,
+      items: PRESETS.filter(p => p.id !== "patente").map(p => freshItem(p, type))};
+    S.cars.push(v); S.cur = v.id; save(); render();
+    if(typeof docsRender === "function") docsRender();
+    closeSheet(); window.scrollTo({top:0});
+    toast(`${vName(v)} aggiunta. Cambi veicolo con i tasti in alto.`.replace(/aggiunta/, v.type === "auto" || v.type === "moto" ? "aggiunta" : "aggiunto"));
+  });
+}
+function deleteVehicle(v){
+  if(S.cars.length < 2) return;
+  const docs = (typeof DOCS !== "undefined" ? DOCS : []).filter(d => d.kind !== "patente");
+  const first = S.cars[0] === v;
+  openSheet(`<h2>Eliminare ${esc(vName(v))}?</h2>
+    <div class="tip">Spariscono le sue scadenze. Non si può annullare.${first ? `<br><br>La patente passa a ${esc(vName(S.cars[1]))}.` : ""}<br><br>Gli eventi già messi nel Calendario restano: se vuoi, cancellali dal Calendario.</div>
+    ${docs.length ? `<label class="toggle">Elimina anche ${docs.length === 1 ? "il suo documento" : `i suoi ${docs.length} documenti`}<input type="checkbox" id="vdDocs" checked></label>` : ""}
+    <div class="actions"><button class="btn danger strong" id="vdYes">Elimina il veicolo</button><button class="btn ghost" id="vdNo">No, tienilo</button></div>`);
+  $("vdNo").onclick = editCar;
+  once($("vdYes"), async () => {
+    const delDocs = $("vdDocs") && $("vdDocs").checked;
+    if(delDocs) for(const d of docs) await docRemove(d);
+    const pat = v.items.find(i => i.id === "patente");
+    S.cars = S.cars.filter(c => c !== v);
+    if(first && pat){ S.cars[0].items = S.cars[0].items.filter(i => i.id !== "patente"); S.cars[0].items.push(pat); }
+    S.cur = S.cars[0].id;
+    save(); render();
+    if(typeof docsRender === "function") await docsRender();
+    closeSheet(); toast("Veicolo eliminato");
+  });
 }
 function addCustom(){
   const id = "x" + Date.now().toString(36);
@@ -466,15 +555,15 @@ const trigger = d => d === 0 ? "PT9H" : d === 1 ? "-PT15H" : `-P${d-1}DT15H`;
 function buildIcs(items){
   const now = new Date(), stamp = now.toISOString().replace(/[-:]/g,"").replace(/\.\d+Z$/,"Z");
   const seq = Math.floor(now / 1000) - 1.7e9 | 0; // cresce nel tempo: il Calendario aggiorna l'evento invece di duplicarlo
-  const carTxt = [S.car.name, String(S.car.plate || "").toUpperCase()].filter(Boolean).join(" ");
-  const car = carTxt ? ` (${carTxt})` : "";
   const L = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Vehicle//IT","CALSCALE:GREGORIAN","METHOD:PUBLISH"];
   for(const i of items){
-    const m = meta(i), day = i.due.replace(/-/g,""), d = parse(i.due);
+    const m = meta(i), day = i.due.replace(/-/g,""), d = parse(i.due), v = vOf(i);
+    const carTxt = i.id === "patente" ? "" : [v.name, String(v.plate || "").toUpperCase()].filter(Boolean).join(" ") || (S.cars.length > 1 ? vName(v) : "");
+    const car = carTxt ? ` (${carTxt})` : "";
     const end = iso(new Date(d.getFullYear(), d.getMonth(), d.getDate()+1)).replace(/-/g,"");
     const title = `${m.icon} Scadenza ${m.name}${car}`;
     const desc = [i.note, m.tip, "Quando hai fatto, segnalo nell'app Vehicle: " + APP_URL].filter(Boolean).join("\n\n");
-    L.push("BEGIN:VEVENT", `UID:${cleanId(i.id)}@vehicle-scadenze`, `SEQUENCE:${Math.max(0, seq)}`, `DTSTAMP:${stamp}`,
+    L.push("BEGIN:VEVENT", `UID:${calKind(i)}@vehicle-scadenze`, `SEQUENCE:${Math.max(0, seq)}`, `DTSTAMP:${stamp}`,
       `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${end}`,
       `SUMMARY:${icsEsc(title)}`, `DESCRIPTION:${icsEsc(desc)}`, `URL:${APP_URL}`, "TRANSP:TRANSPARENT");
     for(const a of m.alarms){
@@ -488,11 +577,17 @@ function buildIcs(items){
 }
 // sull'iPhone l'app sulla Home non apre un .ics creato sul telefono: serve un link a un indirizzo vero
 const ICS_API = "https://rig-book.pages.dev/api/vehicle-ics";
+// nome dell'evento nel Calendario: il primo veicolo tiene i nomi di sempre (così gli eventi già messi si aggiornano),
+// gli altri hanno il loro codice davanti
+const calKind = i => { const v = vOf(i); return v === S.cars[0] || i.id === "patente" ? cleanId(i.id) : ("x" + (v.id + i.id).replace(/[^a-z0-9]/gi, "")).slice(0, 31); };
 function icsLink(items){
   const q = new URLSearchParams();
   for(const i of items){
-    const m = meta(i), custom = !preset(i.id);
-    q.append("e", [cleanId(i.id), i.due, m.alarms.join("."), custom ? String(m.name).replace(/~/g, "-").slice(0, 40) : ""].join("~").replace(/~$/, ""));
+    const m = meta(i), v = vOf(i), kind = calKind(i), custom = kind[0] === "x";
+    // al server va il nome del veicolo, mai la targa
+    const label = S.cars.length > 1 && i.id !== "patente" ? vName(v) : "";
+    const name = custom ? (label ? `${m.name} (${label})` : m.name) : label;
+    q.append("e", [kind, i.due, m.alarms.join("."), String(name).replace(/~/g, "-").slice(0, 40)].join("~").replace(/~$/, ""));
   }
   return ICS_API + "?" + q;
 }
@@ -500,7 +595,7 @@ function addToCalendar(items){
   items = items.filter(i => i.on && i.due && daysTo(i.due) >= -15);
   if(!items.length){ toast("Non ci sono date da mettere nel Calendario."); return; }
   const text = buildIcs(items);
-  const name = items.length === 1 ? `scadenza-${cleanId(items[0].id)}.ics` : "scadenze-vehicle.ics";
+  const name = items.length === 1 ? `scadenza-${calKind(items[0])}.ics` : "scadenze-vehicle.ics";
   const file = new File([text], name, {type:"text/calendar"});
   const markDone = () => { for(const i of items) i.cal = i.due; S.calHelp = true; save(); render(); };
   if(!isIOS){
@@ -536,7 +631,7 @@ function toastCal(msg, items){
 once($("expBtn"), async () => {
   toast("Preparo la copia…");
   try{
-    const parts = ['{"app":"vehicle","v":2,"car":', JSON.stringify(S.car), ',"items":', JSON.stringify(S.items), ',"docs":['];
+    const parts = ['{"app":"vehicle","v":3,"cars":', JSON.stringify(S.cars), ',"cur":', JSON.stringify(S.cur), ',"docs":['];
     let n = 0;
     if(typeof docsBackupParts === "function") n = await docsBackupParts(parts);
     parts.push("]}");
@@ -561,15 +656,16 @@ $("impFile").onchange = async e => {
   let s;
   try{
     s = JSON.parse(await f.text());
-    if(!s || typeof s !== "object" || !Array.isArray(s.items)) throw 0;
+    if(!isBackup(s)) throw 0;
   }catch(err){ toast("Questo file non è una copia di Vehicle."); return; }
-  const nd = Array.isArray(s.docs) ? s.docs.length : 0;
+  const nd = Array.isArray(s.docs) ? s.docs.length : 0, nc = Array.isArray(s.cars) ? s.cars.length : 1;
   openSheet(`<h2>Ripristinare la copia?</h2>
-    <div class="tip">Le scadenze di adesso vengono sostituite con quelle della copia${nd ? `, e aggiungo ${nd} documenti (quelli uguali vengono sovrascritti)` : ""}.</div>
+    <div class="tip">Le scadenze di adesso vengono sostituite con quelle della copia${nc > 1 ? ` (${nc} veicoli)` : ""}${nd ? `, e aggiungo ${nd} documenti (quelli uguali vengono sovrascritti)` : ""}.</div>
     <div class="actions"><button class="btn" id="iOk">Sì, ripristina</button><button class="btn ghost" id="iNo">Annulla</button></div>`);
   $("iNo").onclick = closeSheet;
   once($("iOk"), async () => {
     S = fix(s); save(); render();
+    if(typeof docsRender === "function") docsRender();
     $("iOk").textContent = "Ripristino…";
     let n = 0;
     try{ n = typeof docsFromBackup === "function" ? await docsFromBackup(s.docs) : 0; }catch(err){ console.error(err); }
@@ -596,6 +692,8 @@ function toast(msg, action, fn){
 }
 $("list").addEventListener("click", e => { const b = e.target.closest(".item"); if(b) edit(b.dataset.id); });
 $("carBtn").onclick = editCar;
+$("vAddBtn").onclick = addVehicle;
+$("vrow").addEventListener("click", e => { const b = e.target.closest(".vchip"); if(!b) return; if(b.dataset.add) addVehicle(); else switchVehicle(b.dataset.v); });
 $("addBtn").onclick = addCustom;
 $("calAll").onclick = () => addToCalendar(S.items);
 $("hintX").onclick = () => { S.hint = true; save(); render(); };
