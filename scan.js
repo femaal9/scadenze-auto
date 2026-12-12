@@ -356,18 +356,24 @@ function scanResult(text, type, file){
     ${plate && !S.car.plate ? `<label class="toggle">Salva la targa ${esc(plate)}<input type="checkbox" id="rPlate" checked></label>` : ""}
     ${!props.length ? `<div class="tip">${datesList.length ? "Ho letto queste date, ma non so a cosa corrispondono. Scegli il tipo di documento qui sopra oppure inseriscile a mano toccando la voce giusta." : "Non ho trovato date. Riprova con una foto più nitida, più vicina e con più luce."}</div>` : ""}
     ${file ? `<label class="toggle">📁 Tieni il documento nell'app<input type="checkbox" id="rKeep" checked></label>` : ""}
+    ${file && (type === "patente" || type === "libretto") ? `<div class="actions" style="margin-top:4px"><button class="btn sec" id="rBack">📷 Aggiungi la foto del retro (facoltativa)</button></div><input type="file" id="rBackFile" accept="image/*,application/pdf,.pdf" hidden>` : ""}
     ${datesList.length ? `<details style="margin-top:12px"><summary style="color:var(--muted);font-size:14px">Date lette nel documento (${datesList.length})</summary><p style="font-size:14px">${datesList.map(d => esc(itDate(d))).join(" · ")}</p></details>` : ""}
     <div class="actions">
       ${props.length ? `<button class="btn" id="rOk">Salva le scadenze</button>` : file ? `<button class="btn" id="rOnly">Salva solo il documento</button>` : ""}
       <button class="btn sec" id="rAgain">Leggi un altro documento</button>
     </div>`);
   $("rType").onchange = e => scanResult(text, e.target.value, file);
+  let back = null;
+  if($("rBack")){
+    $("rBack").onclick = () => $("rBackFile").click();
+    $("rBackFile").onchange = e => { const f = e.target.files[0]; if(f){ back = f; $("rBack").textContent = "✓ Retro: " + f.name; if($("rKeep")) $("rKeep").checked = true; } };
+  }
   const keepDoc = async () => {
     if(!file || !$("rKeep") || !$("rKeep").checked || typeof docAdd !== "function") return;
     const when = props.find(p => p.paid)?.paid;
     const kind = type || "altro", y = (when ? parse(when) : today()).getFullYear();
     const label = {assicurazione:"Assicurazione", bollo:"Ricevuta bollo", libretto:"Libretto", patente:"Patente", revisione:"Revisione", tagliando:"Tagliando"}[kind] || "Documento";
-    try{ await docAdd(file, kind, kind === "libretto" || kind === "patente" ? label : `${label} ${y}`); return true; }
+    try{ await docAdd(file, kind, kind === "libretto" || kind === "patente" ? label : `${label} ${y}`, back); return true; }
     catch(e){ toast(typeof docErr === "function" ? docErr(e) : "Non sono riuscito a salvare il documento."); return false; }
   };
   if($("rOnly")) once($("rOnly"), async () => { if(await keepDoc()){ closeSheet(); toast("Documento salvato 📁"); } });

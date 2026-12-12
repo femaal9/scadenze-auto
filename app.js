@@ -367,6 +367,9 @@ function edit(id){
     ${custom ? `<label for="fName">Nome</label><input id="fName" value="${esc(i.name)}" maxlength="40" placeholder="es. Telepass, permesso ZTL…">
       <label for="fRep">Si ripete</label><select id="fRep">
         ${["1y","2y","none"].map(r => `<option value="${r}"${i.repeat === r ? " selected" : ""}>${repeatLabel(r)}</option>`).join("")}</select>` : ""}
+    ${id === "patente" && typeof docAddSheet === "function" ? (d => d
+      ? `<div class="actions" style="margin-top:12px"><button class="btn sec" id="bDoc" data-doc="${esc(d.id)}">🪪 Apri la patente salvata</button></div>`
+      : `<div class="actions" style="margin-top:12px"><button class="btn sec" id="bDoc">📷 Salva le foto della patente (fronte e retro)</button></div>`)((typeof DOCS !== "undefined" ? DOCS : []).find(x => x.kind === "patente")) : ""}
     <label for="fDue">${id === "bollo" ? "Da pagare entro il" : "Scade il"}</label>
     <input type="date" id="fDue" value="${esc(i.due)}">
     ${i.due && i.on ? `<button class="btn done" id="bDone">Segna come ${esc(m.done.toLowerCase())}${m.repeat !== "ask" && nd ? `<small>tocca quando l'hai fatto: la scadenza diventa ${esc(ilData(nd))}</small>` : `<small>tocca quando l'hai fatto</small>`}</button>` : ""}
@@ -396,6 +399,7 @@ function edit(id){
   };
   if($("bCal")) $("bCal").onclick = () => { read(); draftId = null; save(); render(); addToCalendar([i]); };
   if($("bReset")) $("bReset").onclick = () => resetSheet(i);
+  if($("bDoc")) $("bDoc").onclick = () => { const dd = $("bDoc").dataset.doc; read(); draftId = null; save(); render(); if(dd){ closeSheet(); docOpen(dd); } else docAddSheet(null, "patente"); };
   if($("bNotDone")) $("bNotDone").onclick = () => notDone(i);
   if($("bUndo")) $("bUndo").onclick = () => { undo(i, true); edit(id); toast("Annullato ↩︎"); };
   if($("bDone")) once($("bDone"), () => {
