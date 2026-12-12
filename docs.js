@@ -181,6 +181,57 @@ function docManage(){
   });
 }
 
+/* ---------- zoom nel visore (pizzico con due dita e doppio tocco) ---------- */
+let vzoom = 1;
+function setZoom(z, cx, cy){
+  const body = $("vBody");
+  if(!body) return;
+  z = Math.max(1, Math.min(4, z));
+  const r = body.getBoundingClientRect();
+  cx = (cx ?? r.left + r.width / 2) - r.left; cy = (cy ?? r.top + r.height / 2) - r.top;
+  // il punto sotto le dita resta fermo
+  const px = (body.scrollLeft + cx) / vzoom, py = (body.scrollTop + cy) / vzoom;
+  vzoom = z;
+  body.querySelectorAll("canvas[data-w], img[data-w]").forEach(el => { el.style.width = (+el.dataset.w * z) + "px"; });
+  body.scrollLeft = px * z - cx; body.scrollTop = py * z - cy;
+}
+function zoomHint(){
+  const v = $("viewer");
+  if(!v.classList.contains("open") || localStorage.getItem("vehicle.zoomHint")) return;
+  localStorage.setItem("vehicle.zoomHint", "1");
+  v.insertAdjacentHTML("beforeend", `<div class="vhint" id="vHint">Allarga con due dita o tocca due volte per ingrandire</div>`);
+  setTimeout(() => { const h = $("vHint"); if(h){ h.style.opacity = 0; setTimeout(() => h.remove(), 500); } }, 3500);
+}
+(function(){
+  const v = $("viewer");
+  let pinch = null, lastTap = 0;
+  const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  v.addEventListener("touchstart", e => {
+    if(!e.target.closest("#vBody")) return;
+    if(e.touches.length === 2){
+      pinch = {d: dist(e.touches), z: vzoom};
+      e.preventDefault();
+    }
+  }, {passive:false});
+  v.addEventListener("touchmove", e => {
+    if(pinch && e.touches.length === 2){
+      e.preventDefault();
+      const t = e.touches;
+      setZoom(pinch.z * dist(t) / pinch.d, (t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2);
+    }
+  }, {passive:false});
+  v.addEventListener("touchend", e => {
+    if(e.touches.length < 2) pinch = null;
+    if(!e.target.closest("#vBody") || e.changedTouches.length !== 1 || e.touches.length) return;
+    const now = Date.now(), t = e.changedTouches[0];
+    if(now - lastTap < 300){ e.preventDefault(); setZoom(vzoom > 1.2 ? 1 : 2.5, t.clientX, t.clientY); lastTap = 0; }
+    else lastTap = now;
+  }, {passive:false});
+  // sul computer: Ctrl/⌘ + rotellina, o doppio clic
+  v.addEventListener("wheel", e => { if((e.ctrlKey || e.metaKey) && e.target.closest("#vBody")){ e.preventDefault(); setZoom(vzoom * (e.deltaY < 0 ? 1.15 : 1/1.15), e.clientX, e.clientY); } }, {passive:false});
+  v.addEventListener("dblclick", e => { if(e.target.closest("#vBody")) setZoom(vzoom > 1.2 ? 1 : 2.5, e.clientX, e.clientY); });
+})();
+
 /* ---------- visore ---------- */
 let viewSeq = 0, viewerUrl = null, viewerPdf = null;
 async function docOpen(id){
@@ -208,6 +259,8 @@ async function docOpen(id){
   if(d.mime !== "application/pdf"){
     viewerUrl = URL.createObjectURL(new Blob([buf], {type:d.mime}));
     body.innerHTML = `<img src="${viewerUrl}" alt="${esc(d.name)}">`;
+    const img = body.querySelector("img");
+    img.onload = () => { const w = Math.min(img.naturalWidth, body.clientWidth - 16); img.dataset.w = w; img.style.width = w + "px"; zoomHint(); };
     return;
   }
   try{
@@ -226,12 +279,13 @@ async function docOpen(id){
       const scale = Math.min(w / base.width * dpr, Math.sqrt(16e6 / (base.width * base.height)));
       const vp = page.getViewport({scale});
       const c = document.createElement("canvas");
-      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height); c.style.width = w + "px";
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height); c.style.width = w + "px"; c.dataset.w = w;
       c.setAttribute("aria-label", `Pagina ${p}`);
       body.append(c);
       await page.render({canvasContext: c.getContext("2d"), viewport: vp}).promise;
       page.cleanup();
     }
+    if(my === viewSeq) zoomHint();
     if(pdf.numPages > pages && my === viewSeq){
       body.insertAdjacentHTML("beforeend", `<div class="vload" style="margin:16px 0">Mostro le prime ${pages} pagine su ${pdf.numPages}. Per vederle tutte usa ••• → Condividi.</div>`);
     }
@@ -244,6 +298,7 @@ async function docOpen(id){
 }
 function docClose(){
   viewSeq++;
+  vzoom = 1;
   const v = $("viewer");
   v.querySelectorAll("canvas").forEach(c => { c.width = c.height = 0; }); // libera la memoria subito
   v.classList.remove("open"); v.innerHTML = "";

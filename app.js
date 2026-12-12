@@ -564,6 +564,13 @@ $("impFile").onchange = async e => {
   });
 };
 
+/* ---------- niente zoom nell'app ---------- */
+// Safari sull'iPhone ignora user-scalable=no: si bloccano a mano il pizzico e il doppio tocco.
+// Nel visore dei documenti lo zoom c'è, ma è gestito da docs.js.
+document.addEventListener("gesturestart", e => e.preventDefault());
+document.addEventListener("gesturechange", e => e.preventDefault());
+document.addEventListener("touchmove", e => { if(e.touches.length > 1) e.preventDefault(); }, {passive:false});
+
 /* ---------- avvio ---------- */
 let tt;
 function toast(msg, action, fn){
